@@ -77,18 +77,18 @@ zyz-worker 是一个「设计先行」的开发工作流插件，提供两层能
 ```text
 §1 启动    建任务目录 + status.md + task-pointer.sh arm 写本会话指针 .zyz-worker/sessions/<session-id>（给 watchdog 上膛）
    ↓       定档位 fast / standard / strict（review-round.sh tier 写 `- Tier:`）
-§2 设计    快速档：change-note.md，用户确认改法即可，不做设计评审
+§2 设计    快速档：每个独立改动一份变更说明（change-note.md），用户确认改法即可，不做设计评审
    ↓       标准/严格档：与用户共同产出设计文档 → 按评审点（主路径 / 附属子功能各一个）评审，
    ↓          review-agent 评审（严格档加其它 harness 的只读交叉评审）；标准档每个评审点最多 3 轮，第 2 轮不收敛或到上限时交用户
    ↓       ★ 设计批准闸门：必须等到用户明确批准才能进实现
-§3 实现    按 lane 并行（端到端：实现 + 测试 + 自验证 + 本地提交）；解锁条件是「接口已冻结」
+§3 实现    能独立合并的改动各是一个 lane（实现 + 测试 + 自验证 + 本地提交），各有分支和评审点；一个改动内部可以按文件扇出
    ↓       完成条件：构建和测试通过、负对照、`## 场景` 每条有测试
-   ↓       → review（拿 `## 场景` 逐条走；第 1 轮全量，之后增量）→ 修复回同一个 lane → 循环到关闭、提前停或到上限
+   ↓       → review（拿 `## 场景` 逐条走；第 1 轮全量，之后增量；快速档、标准档每轮有时限）→ 修复回同一个 lane → 循环到关闭、提前停、超时或到上限
    ↓       按**依赖图**而非列表顺序调度；并行 ≥2 路先分资源租约
-§3.C 汇总  标准/严格档：汇总测试（类别由设计 `## 测试计划` 派生）+ 汇总评审
+   ↓       多个 lane 合成一个 PR 时（严格档的汇总分支、一个改动内部并行）：汇总测试 + 汇总评审
    ↓
 §4 交付    核对总目标 → 评审点都已关闭、汇总测试逐类登记 → 逐条答完交付前清单 →
-   ↓          提交推送 → 出最终报告
+   ↓          提交推送，快速/标准档每个分支各开一个 PR，严格档对汇总分支开一个 → 出最终报告
    ↓       → awaiting-confirmation，等用户确认才 done
 ```
 
@@ -117,6 +117,8 @@ zyz-worker 是一个「设计先行」的开发工作流插件，提供两层能
 **h) 按风险分档，收口用事先约定的有限退出条件（分档改造，[design/execute-task-tiers-design.md](design/execute-task-tiers-design.md)）。** g 解决了「什么不该阻塞」，但停止条件仍是「评审者找不出 blocking」：复盘里评审循环仍占重型任务活跃时间的 48%–60%，32% 的 blocking 修复没改变产品行为，同量级小改动走 execute-task 的中位时长约是直接开发的 5 倍。所以：(1) **三个档位** `fast` / `standard` / `strict` 决定设计载体、评审轮次上限、关键机制的测试由谁写、默认跑不跑跨 harness 评审（只有严格档跑）；档位记在 `status.md` 的 `- Tier:`，主 agent 可以提议升档、只有用户能降档，单个评审点可以单独升档。(2) **依据是已批准的设计**（快速档是 `change-note.md`）：评审拿它的 `## 场景` 逐条走，等级见 g；证据缺口是不开新一轮的**补证请求**，快速审阅漂移不进评审、由主 agent 在批准前按正文重写。(3) **首轮全量、之后增量**：第 2 轮起只核实上一轮被接受的 blocking 已落地、并评审修复 diff；结构性修复后用 `start --full` 改走全量。(4) **上限、提前停与交用户**：快速档 impl 2 轮，标准档 design 3 / impl 3 / aggregate 3；标准档的评审点第 2 轮的 blocking 数（被接受的加被拒绝的）不为零、且不少于第 1 轮时提前停，不开第 3 轮。到上限或提前停时不悄悄关闭也不自动继续，带诊断（各轮 blocking 走势、各轮修订量、本轮 blocking 的来源、剩余的属于结构类还是细节类）交用户三选一（再开一轮 → `grant`；接受为遗留风险 / 拆成加固任务 → `close --outcome residual|split --by user`）；修复方案已经明确的 blocking 在再开的一轮里落实并增量复审，不带进下一个阶段；严格档不设上限，但开第 4、7… 轮前要有收口检查记录，结论为 `escalate` 时带同样的诊断交用户，用户授权后才能继续。(5) **机械化**：这些规则不再只写在提示词里（收口检查原来 6 个该做的点只做了 1 个），由 `review-round.sh` 记账并拒绝越限的轮次，由 `review-gate.sh` 拒绝没有记录在案的评审派发。(6) **每轮修订的量要逐轮变小**（0.34.0，同一文档 §11）：0.33.0 之后第一个标准档任务的设计评审没有收敛，新问题主要出在上一轮修订新写的文字里——设计文档是散文，没有编译器和测试裁决，放宽上限解决不了。所以等级只看问题本身、不看解法要不要加机制；设计评审的非阻断发现不进设计正文，只记入评审历史文件，实现者需要的细节写在 `<task-dir>/impl-notes.md`，随 lane 派发，也交给实现评审逐条核对（它不改设计）；非阻断发现要加新机制才能解决时先重新核对等级；blocking 的修复优先不做加法（先在原处解决——把写错的改对，或者删掉、收窄引出问题的东西；这两种都解决不了时才加新的规则或机制；「做减法」的旧说法照字面读会让该直接改对的地方也去找东西删）；要用户定的问题裁决完马上问，依赖回答的部分在回答前保持原文。`review-round.sh` 为此记录每轮的 `induced`（上一轮修订带出的 blocking）、`pending`（仍在等用户回答的 blocking）和设计文档的修订量 `delta`，修订量变大时只告警。没有 `Tier:` 的旧任务全部 fail open，按严格档的旧行为执行。
 
 **i) 提示词只写流程、完成条件和本环境的事实；范围规则替代「找全所有问题」（0.34.0，[design/execute-task-tiers-design.md](design/execute-task-tiers-design.md) §12）。** 依据：一个标准档任务里，对账归类规则在第 2、3、4 轮每一轮都出 blocking，每次都是换一种判据后露出新的边界；用户叫停这块设计（对不上时当场让 agent 查数据）之后，同一分册的 blocking 从 6 条变成 1 条。用户的观察是 agent 倾向给自己出难题、追求完备、想在程序运行之前穷举所有出错情况，评审里倾向把对抗性问题升级；而提示词里「怎么找问题、怎么修、怎么验证」的规则在助长这一点。所以：(1) **范围一节**在 `SKILL.md` 和三个角色提示词里逐字相同（测试比较字节）。它问两个问题：所有人都按预期使用和操作时它会发生吗——会的在范围内（主流程，以及并发、重试、超时、重启、依赖失败、空数据和边界值），要有人做错、有人恶意、或几个互不相关的罕见故障同时出现才会发生的不在范围内，设计的范围边界写明有对手的地方除外；它出错时会不会悄悄造成难以挽回的后果——会的事先设计，出错看得见、当场能查的，设计里写一句「发生时谁、看什么数据来判断」就算完整（设计文档的 `## 发生时再查`）。(2) **评审者的任务是逐条走场景**，不回答「还有什么可能出错」。(3) **删除的规则不迁移到别处**：变异（清单、执行、备份协议）、八种空转断言清单、互补面变异、独立复现、覆盖维度登记、裁决纪律、发现台账的六列格式、声明域推导与调用方兜底、反复出现类别的类级修复规则、设计文档编辑纪律的细则、遗留风险条目的六个字段。删掉后确实不能没有的，做成脚本或 hook，不放回提示词。(4) **体积**：`SKILL.md` ≤ 12,288 字节、`prompts/main-agent.md` ≤ 10,240、`references/review-closure.md` ≤ 8,192、三个角色提示词 5,120–6,144，由测试守住；提示词测试只守脚本解析的字面量、范围一节的逐字相同、体积上限和每条保留规则一个短锚点。
+
+**j) 评审对象小到一轮看得完；改动之外的缺口不挡这次的改动（0.35.0，[design/execute-task-tiers-design.md](design/execute-task-tiers-design.md) §13，issue #32–#36）。** 依据是同一个会话里的三段：四块改动并进一个 114 个文件的 PR 时，第 1 轮评审 54 分钟、第 2 轮 69 分钟没有报告；用户定了做法、同一批后续改动拆成每件一个分支之后，11 轮评审里 10 轮在 9–27 分钟内交回，10 个评审点第 1 轮都没有 blocking。没交报告的评审者都没有卡死，只是一直在读代码、做实验，从没开始写。所以：(1) **范围一节加第 3 问**：它是这次改动带来的，或这次的规格要求的吗？都不是的是改动之外的缺口，在正常流程上也不在这次改，记一行、当次报给用户、用户点名才另开 lane 做（标准档里不修它主流程就走不通的除外，严格档不问这一问）。它不是发现，不定级。(2) **能独立合并的改动各是一个 lane**，各有分支、规格和评审点，改到同一个文件也不合并、不排队；快速档、标准档各开各的 PR，严格档合到汇总分支后开一个。(3) **评审轮有时限**（快速档 60 分钟，标准档 180 分钟）：`review-round.sh start` 把它登记成一条 `wait` 声明，到点由 watchdog 叫醒主 agent，没有报告就 `timeout`，由用户定再评一轮还是按现有验证继续——不硬等、不自动重派、不悄悄放行。(4) **e2e 环境由工程提供**，工程没有说明时当次告诉用户，不自己搭替代环境。(5) **压缩之后找回规则**：那个会话两天里被压缩了 6 次，之后没有再完整读过两份常驻提示词；`compact-restore.sh` 在压缩后向主 agent 点名要重读的文件。
 
 ## 四、watchdog 强制层：为什么需要，怎么分层
 
@@ -302,13 +304,13 @@ Codex worker 通过 `scripts/orch-agent-runtime.sh` 使用 `codex -C` / `codex r
 
 多轮迭代反复踩到的耦合点，改动时必须同步：
 
-- **新增 phase 或改 `SKILL.md` `## 工作流` 的编号**：execute-task SKILL.md 的枚举、`references/orchestration-mode.md` 的阶段映射表（按 §1–§4、§3.A / §3.B / §3.C 的步骤号定位）、orchestration 的 `worker-status.md` 模板、两边的 SKILL/主控提示词。
+- **新增 phase 或改 `SKILL.md` `## 工作流` 的编号**：execute-task SKILL.md 的枚举、`references/orchestration-mode.md` 的阶段映射表（按 §1–§4 定位）、orchestration 的 `worker-status.md` 模板、两边的 SKILL/主控提示词。
 - **改 `dispatch.md` 字段**：模板、spawn 与 reuse 两个 Phase-1 写入点、check 的 Phase-2 回写（必须原样保留复用字段与编号仓字段组，否则首次轮询就会丢）、merge/cleanup/reuse 的仓集读取、崩溃恢复章节、T8 测试。
 - **改 L2 的 `intent` 枚举**：`agents/` 与 `subagents/` 两份驱动定义（`## 输入` 行 + 各 `## intent=…` 小节）、`templates/monitor.md` 模板的 `driver-intent`、L1 的每个派发点、对应测试。
 - **改角色提示词**：`agents/<role>.md` 与 `subagents/<role>.md` 必须同改（正文被逐字节比对）。
 - **改「用户设计主导」口径**（§3.3 a2）：`SKILL.md` 的 `## 用户设计主导权` 与 `## 工作流` §2 的批准闸门、`prompts/main-agent.md` 的 `## 设计` 与 `### 实现中发现偏离` 决策表（这张表只写在这里）、`templates/decisions.md`、三个角色提示词两份镜像的 `## 设计与决定`（review-agent 是 `## 任务` 与 `## 等级`）。
 - **改设计文档的小节**（`## 快速审阅`、`## 场景`、`## 发生时再查`、`## 关键机制`、`## 拆分` 等）：`templates/design-doc.md`、`skills/execute-task/references/design-doc-discipline.md`、`SKILL.md` `## 工作流` §2 与 §3、`prompts/main-agent.md` 的 `## 设计`（批准前按正文重写快速审阅）与 `## 评审`（派发里指明 `## 场景` 的位置）、三个角色提示词两份镜像（评审者逐条走 `## 场景`，实现者每条场景有测试）、`templates/review-report.md` 的 `## 场景走查`、`templates/change-note.md`（快速档用「怎么验证」充当场景清单）。
-- **改范围规则**（§3.3 i）：`docs/design/execute-task-tiers-design.md` §12.3 的代码块是原文；`SKILL.md` 和三个角色提示词两份镜像的 `## 范围` 一节与它逐字相同（测试比较字节），其它文件只引用；`references/review-closure.md` §3 的等级表和 review-agent 的 `## 等级`、`templates/residual-risks.md` 的两节随之对齐。
+- **改范围规则**（§3.3 i）：`docs/design/execute-task-tiers-design.md` §12.3 的代码块是原文；`SKILL.md` 和三个角色提示词两份镜像的 `## 范围` 一节与它逐字相同（测试比较字节），其它文件只引用；`references/review-closure.md` §3 的等级表和 review-agent 的 `## 等级`、`templates/residual-risks.md` 的三节、`templates/review-report.md` 的 `## 改动之外的缺口` 随之对齐。
 - **改跨 harness 交叉评审**（§3.3 d2）：`scripts/cross-review.sh`、`skills/execute-task/templates/cross-review-prompt.md`、`SKILL.md` 的 `## 跨 harness 交叉评审` 与 `references/cross-harness.md`、`hooks/scripts/review_round.py` 的 `cross-harness=` 判定、`prompts/main-agent.md` `## 评审` 第 3 步、`templates/task-status.md` `## 发现台账` 的 `跨 harness 运行` 行、`templates/final-report.md` 与 `templates/review-report.md` 的 `评审者:` 字段、以及 `test-cross-review.sh`。新增一种 harness 时改脚本的 `KNOWN_HARNESSES`、`build_cmd` 与该 harness 的只读/隔离参数。
 - **改档位或评审轮次规则**（§3.3 h）：`docs/design/execute-task-tiers-design.md` §10、§11、§12（契约）、`hooks/scripts/review_round.py`（上限表、mode、cross-harness、闸门判定的唯一实现）与 `review-round.sh` / `review-gate.sh`、`lib.sh` 的 L5 增量放行、`SKILL.md` 的 `## 档位` 与 `## 评审收口`、`references/review-closure.md`（节号被 `prompts/main-agent.md`、`references/design-doc-discipline.md`、`references/cross-harness.md` 和 `templates/impl-notes.md` 引用，改动时保持节号指向原来的内容）、`prompts/main-agent.md` `## 开局`、`## 提问` 与 `## 评审`、review-agent 两份镜像的 `## 派发` / `## 任务` / `## 等级`、`templates/cross-review-prompt.md`、`references/orchestration-mode.md`（问答入口）、`templates/task-status.md` 的 `- Tier:` 与 `## 评审收口`、`templates/review-report.md`、`templates/impl-notes.md`、`templates/decisions.md`、`hooks/README.md`、`docs/design/watchdog-design.md` §5，以及 `test-review-round.sh` / `test-cross-review.sh` 和 `test-watchdog-hooks.sh` 的提示词锚点。
 - **改 watchdog 阈值/路径**：脚本、`hooks/README.md`、execute-task SKILL.md 的 `## Watchdog 强制层`（细则 `references/watchdog.md`）三处口径要一致；告警、事实来源、声明有增减时，同步 `docs/design/watchdog-design.md` 的 §3 / §5 表格。

@@ -402,6 +402,18 @@ scan_declarations() {
                 fi
                 n=$((n + 1))
                 zyz_write_atomic "$mark" "$at $now $n"
+                # A review round's time limit (review-round.sh start): the row
+                # is cleared by `result` / `timeout`, never moved — the generic
+                # text below would offer "set a later time", which is exactly
+                # the open-ended wait the limit exists to end (#34).
+                case "$key:$reason" in
+                    review-*:评审点\ *)
+                        printf '[zyz-worker watchdog] %s%s。不要延长时限接着等。\n' \
+                            "$([ "$n" = 1 ] || printf '第 %s 次提醒：' "$n")" "$reason"
+                        notify_stuck "$root" "评审轮 ${key#review-} 的时限已到（第 ${n} 次提醒），还没有处理" stall
+                        continue
+                        ;;
+                esac
                 if [ "$n" = 1 ]; then
                     printf '[zyz-worker watchdog] 到点了：你声明的等待 %s 的时间已到（%s）。现在就去看：%s。看完之后用 %s 处理这一行——结果已到就 clear %s 并继续；还要再等就用新的时间重新 set（例如 --at +1h）；任务已无后续就把 Current Phase 改成 done。\n' \
                         "$key" "${when:-$at}" "$reason" "$(zyz_expect_cli) --task $root" "$key"

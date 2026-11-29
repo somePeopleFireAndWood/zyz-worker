@@ -19,7 +19,8 @@
 #             open point it re-tiers it (up only; back down needs --by user).
 #             Opening a closed point starts a new set of records and keeps
 #             the point's own tier (lowering it needs --by user).
-#   review-round.sh start <point> [--full --reason <text>] [--docs <path>...]
+#   review-round.sh start <point> [--full --reason <text>] [--limit <minutes>]
+#                   [--docs <path>...]
 #             prints `round=<n> mode=full|incremental cross-harness=yes|no`
 #             (cross-harness is yes only when the point's effective tier is
 #             strict, or the task has no Tier: design rounds, full impl
@@ -61,6 +62,17 @@
 #             not a part of N + R). R, I and P are required from round 2 on
 #             a task with a Tier (0 when none): the row is refilled as a
 #             whole, and a count left out would read as 0.
+#             A fast or standard round has a time limit (minutes: fast 60,
+#             standard 180; --limit overrides, also on strict): `start` prints `limit=<m>m deadline=<HH:MM>` and
+#             declares a wait `review-<point>` that
+#             the watchdog brings due; `result`, `timeout` and `close` remove
+#             the declaration.
+#   review-round.sh timeout <point>
+#             the round ran out of time with no report: the reviewer was
+#             stopped. The round gets no result; the next `start` is refused
+#             until the user grants a round or closes the point (a `result`
+#             entered later, for a report that did arrive, undoes it).
+#             The round granted after a timed-out full round is full again.
 #   review-round.sh grant <point> --reason <text>
 #             the user approved ONE extra round (the next one).
 #   review-round.sh check <point> --outcome continue|class-fix|reorder|escalate --reason <text>

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **独立小 PR 快速交付（issue #32–#36）。** 依据是一个会话里的三段对照（`docs/design/execute-task-tiers-design.md` §13.1）：四块改动并进一个 114 个文件的 PR 时，第 1 轮评审 54 分钟、第 2 轮 69 分钟没有报告；用户定了四条做法、同一批后续改动拆成每件一个分支之后，11 轮评审里 10 轮在 9–27 分钟内交回，10 个评审点第 1 轮都没有 blocking。没交报告的评审者都没有卡死，只是一直在读代码、做实验，从没开始写。
+  - **范围加第 3 问（#32）。** `## 范围` 从两问变三问，前两问一字未改：它是这次改动带来的，或这次的规格要求的吗？都不是的是**改动之外的缺口**——在正常流程上、是真问题，也不在这次改。它不是发现、不定级：review-agent 写在报告的 `## 改动之外的缺口`，主 agent 抄进 `residual-risks.md` 的同名一节（新增，原来两节不变），收到报告的那次回复里列给用户，用户点名才做，另开 lane。标准档里不修它这次交付的主流程就走不通的除外；严格档不问这一问。`blocking` 的定义相应加了"在范围内"。此前这类问题按第 1 问在范围内、指得出流程，于是成了 blocking，PR 的范围在评审中变大。
+  - **能独立合并的改动各是一个 lane（#35）。** `## 并行模型` 原来的"两种模板"改成按"能不能独立合并"分：能独立合并的各有 worktree、分支、规格和评审点，改到同一个文件不是合并或排队的理由，后合的一方解冲突；一个改动内部仍可以先落骨架再按文件扇出。快速档、标准档每个分支的评审点关闭后各开一个 PR；严格档各分支合到一个汇总分支，汇总测试和汇总评审之后开一个 PR。汇总评审只在多个 lane 合成一个 PR 时做。编排模式不变（独立的改动在那里是主清单里的不同任务）。
+  - **评审轮的时限（#34）。** 快速档每轮 60 分钟，标准档 180 分钟（全量轮和增量轮相同），严格档和无档位任务不设；`review-round.sh start --limit <分钟>` 可改。
+    - 时限是一条 `wait` 声明，不是新的定时器：`start` 在 `## Agent State` 写 `- Expect: key=review-<point>; kind=wait; at=…`，输出多一行 `limit=<m>m deadline=<HH:MM>`；到点由 watchdog 的声明扫描叫醒主 agent（design 阶段同样生效），提醒文字带着 `timeout` 命令、不提供"换个时间再等"。`result`、`timeout`、`close` 去掉这条声明。
+    - 新命令 `review-round.sh timeout <point>`：这一轮行尾记 `timeout=<unix>`、没有结果。之后 `start` 以 exit 3 拒绝（`gate=timed-out`）并给出三个选项各自的命令——再评一轮（评审对象太大就先拆开）、不再评审按现有验证继续、拆成后续任务；`review-gate.sh` 拒绝再用这一轮的标记派发；`close --outcome passed` 不成立。两个档位都由用户选，不自动重派、不默认放行。全量轮超时后的下一轮仍是全量（否则评审者没有可核实的东西，会以"没有发现"通过）。到点时报告只写了一部分也按超时处理，已经写下的发现照常裁决和修复、不记 `result`；完整的报告后来还是到了才 `result`，`timeout=` 随之去掉。
+    - review-agent 的提示词只加了一个事实（派发给了截止时间时到点会被停掉，只有写进报告文件的算数），"边评边写"改成"确认一条写一条"。#30 里没做的"给只读角色一个运行时长信号"由这一条覆盖了评审角色。
+  - **e2e 环境由工程提供（#33）。** 工程没有说明怎么起时，写设计或变更说明的那次回复里就告诉用户，由用户定；不自己搭替代环境，不用别的测试顶替。`change-note.md` 的 `## 怎么验证` 和 `design-doc.md` 的 `## 测试计划` 各加一行 e2e 环境；lane 起不来环境时停下报告。
+  - **快速档的规格一份只写一个改动。** `templates/change-note.md`：有几个独立改动时各是 `<task-dir>/change-note-<lane id>.md`；加了文件白名单、别的分支同时在改哪里；转述外部约束时附原文。这几项派发里不重复；需求变了主 agent 先改规格文件，再发消息。
+  - **新 hook `compact-restore.sh`（SessionStart，`source=compact`）。** 上下文压缩之后，本会话有未结束的 execute-task 任务时，向主 agent 点名要重读的文件（`SKILL.md`、`prompts/main-agent.md`、任务的 `status.md` 和 `decisions.md`）。那个会话两天里被压缩了 6 次，之后没有再完整读过两份常驻提示词。
+  - **#36 里另外吸收的**，都落在已有的位置上：评审派发列"已知、不用再报"；实现评审的 minor 发回原 lane、主 agent 核对、不为它再开一轮；lane 报告多三栏（和派发对不上的地方、白名单之外动了什么、没验证的）；主 agent 收 lane 交付时自己重跑构建和测试；动 lane 的 worktree 之前先让它停手；合并前确认基线分支的头是分支头的祖先（`references/version-control.md`）；`status.md` 模板删掉手写的"更新时间"。没有吸收"评审简报写要回答的 8–10 个问题"：它是在告诉评审者怎么评，记录里问题列得最细的那一轮正是跑了 54 分钟的那一轮（§13.7）。
+  - **体积**：没有调高任何上限。`SKILL.md` 12,281 / 12,288，`main-agent.md` 10,095 / 10,240。腾出的字节来自 `SKILL.md` §3 的三个小节并成四行（`references/orchestration-mode.md` 的阶段映射表随之改引用）、主 agent 的声明表改成一句、恢复 / 编排模式 / PR 评审三节并成三行指针。
+  - 测试：`test-review-round.sh` M1–M9（时限、声明、`timeout`、超时后下一轮的模式、闸门、关闭）；`test-no-executor.sh` N16p7–N16p10（到点提醒）；`test-session-pointer.sh` S6b（压缩后的 hook）；`test-watchdog-hooks.sh` 的 hook 注册表、遗留清单三节和两个新锚点。
+
 ## [0.34.1] — 2026-11-28
 
 - **修复：设计阶段派出的角色卡住时没有任何一层叫醒主 agent（#30）。** `zyz_phase_active` 对含 `design` 的阶段返回假，本意是设计批准闸门等用户时不催主 agent；但 L3 的三处扫描都拿它当总开关，于是「设计评审进行中、任务在等一个 subagent」也一起静音了：逐角色发现不跑，声明的 `wait` 到点和 `wait --ref` 已不在都不报，会话静默也不报。实际事故里设计评审第 2 轮的 review-agent 50 多分钟没有结束，是用户问了进度主 agent 才去查。现在 design 阶段（新增 `zyz_phase_design`）：

@@ -5,13 +5,13 @@
 How many rounds a review point may run, when a strict-tier point owes a
 convergence check, and whether a point is closed are mechanical rules: this
 module is the one place that reads, validates and edits them. The main agent
-calls the ``review-round.sh`` wrapper (open / start / result / grant / check /
-close / tier / status); the PreToolUse gate (``review-gate.sh``) and the L5
+calls the ``review-round.sh`` wrapper (open / start / result / timeout / grant /
+check / close / tier / status); the PreToolUse gate (``review-gate.sh``) and the L5
 scope guard call ``gate`` and ``incremental``.
 
 Rows live in the single ``## 评审收口`` section of ``status.md``:
 
-    - Review: point=<id>; stage=<s>; kind=<main|aux>[; tier=<t>]; round=<n>; started=<unix>; blocking=<n|->; rejected=<n|->; behavior=<n|->; induced=<n|->; pending=<n|->[; delta=+<a>/-<b>][; mode=full; reason=<text>]
+    - Review: point=<id>; stage=<s>; kind=<main|aux>[; tier=<t>]; round=<n>; started=<unix>; blocking=<n|->; rejected=<n|->; behavior=<n|->; induced=<n|->; pending=<n|->[; delta=+<a>/-<b>][; timeout=<unix>][; mode=full; reason=<text>]
     - Review-Grant: point=<id>; round=<n>; at=<unix>; reason=<text>
     - Review-Check: point=<id>; round=<n>; outcome=<o>; at=<unix>; reason=<text>
     - Review-Close: point=<id>; round=<n>; outcome=<passed|residual|split>; at=<unix>; reason=<text>
@@ -28,7 +28,10 @@ report them again, so they are in no later ``blocking``) (§11.4). Both are
 the main agent's own count. ``delta`` is the size of the revision a design
 round reviews: lines added / removed against the previous round's snapshot of
 the design documents (``<task-dir>/reviews/snap/<point>/r<n>/``), over the
-documents both rounds captured (§11.7-2). Fields are read by name, so rows from before a field existed still parse. ``tier=`` is the
+documents both rounds captured (§11.7-2). ``timeout`` is the moment a round
+was given up on with no report (§13.4); the time limit itself is a ``wait``
+declaration ``review-<point>`` in ``## Agent State``, which the watchdog
+brings due. Fields are read by name, so rows from before a field existed still parse. ``tier=`` is the
 point's own tier (only ever stricter than the task's); ``mode=full`` marks a
 round forced to a full review after a structural fix. A ``Review-Grant``
 names the round it authorizes, so it covers that one round only. A
@@ -57,7 +60,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from expect_state import _Lock, one_line, read_text, split_fields, write_atomic  # noqa: E402
+from expect_state import (_Lock, apply_rows, one_line, parse_expect, read_text, row_key,  # noqa: E402
+                          split_fields, write_atomic)
 
 HEADING = "## 评审收口"
 POINT_RE = r"[a-z0-9][a-z0-9-]{0,63}"
@@ -75,6 +79,10 @@ CAPS = {
     "standard": {"design": 3, "impl": 3, "aggregate": 3},
     "strict": {"design": None, "impl": None, "aggregate": None},
 }
+# Minutes one round may take before the watchdog wakes the main agent (§13.4).
+# No entry = no limit (strict, and tasks without a tier).
+BUDGET_MIN = {"fast": 60, "standard": 180}
+BUDGET_RE = r"[1-9][0-9]{0,2}"
 # §11.3-7: a standard point whose round 2 did not shrink stops before round 3.
 EARLY_STOP_TIER, EARLY_STOP_ROUND = "standard", 3
 DELTA_RE = re.compile(r"\+(0|[1-9][0-9]{0,8})/-(0|[1-9][0-9]{0,8})")
@@ -96,7 +104,7 @@ MARKER_RE = re.compile(r"review-point=(\S*)\s+round=(\S*)\s+mode=([A-Za-z]*)")
 DISPATCH_TIER_RE = re.compile(r"^[ \t>]*`?Tier:[ \t]*([^`\s]*)`?[ \t]*$", re.M)
 FIELDS = {
     "Review": ({"point", "stage", "kind", "round", "started", "blocking", "behavior"},
-               {"tier", "rejected", "induced", "pending", "delta", "mode", "reason"}),
+               {"tier", "rejected", "induced", "pending", "delta", "mode", "reason", "timeout"}),
     "Review-Grant": ({"point", "round", "at", "reason"}, set()),
     "Review-Check": ({"point", "round", "outcome", "at", "reason"}, set()),
     "Review-Close": ({"point", "round", "outcome", "at", "reason"}, set()),
@@ -196,6 +204,9 @@ def parse_row(kind, body):
         if "delta" in f and not d:
             raise ValueError("delta must be +<added>/-<removed>")
         row["delta"] = (int(d.group(1)), int(d.group(2))) if d else None
+        row["timeout"] = int(need(f, "timeout", EPOCH_RE, "an epoch")) if "timeout" in f else None
+        if row["timeout"] is not None and row["blocking"] is not None:
+            raise ValueError("a timed-out round has no result")
         if ("mode" in f) != ("reason" in f) or ("mode" in f and (f["mode"] != "full" or not f["reason"])):
             raise ValueError("mode=full comes with a non-empty reason")
         row["forced"] = "mode" in f
@@ -316,6 +327,15 @@ def round_mode(n, forced):
     return "full" if n == 1 or forced else "incremental"
 
 
+def redo_full(pt, n):
+    """Round n comes right after a FULL round that timed out with no report:
+    nothing was reviewed, so it is a full round again (an incremental one would
+    have nothing to verify and could close the point unreviewed, §13.4). A
+    timed-out incremental round is simply run again as incremental."""
+    prev = pt["rounds"].get(n - 1)
+    return bool(prev) and n >= 2 and prev["timeout"] is not None and round_mode(n - 1, prev["forced"]) == "full"
+
+
 def cross_harness(tier, stage, mode, n):
     """On by default only under the strict tier (§12.12-1); <tier> is the
     point's effective tier. A task without a tier keeps the strict rule: it
@@ -335,6 +355,27 @@ def cross_harness(tier, stage, mode, n):
     return "yes" if mode == "full" else "no"
 
 
+def budget_of(tier):
+    return BUDGET_MIN.get(tier)
+
+
+def wait_key(point):
+    """Key of the wait declaration `start` writes for a round's time limit."""
+    return ("review-" + point)[:64]
+
+
+def drop_wait(text, point):
+    """<text> without the point's time-limit declaration. Never the reason a
+    ledger write fails: an Agent State section it cannot edit is left alone."""
+    key = wait_key(point)
+    if not any(row_key(l) == key for l in text.split("\n")):
+        return text
+    try:
+        return apply_rows(text, lambda l: row_key(l) == key, [])
+    except SystemExit:
+        return text
+
+
 def dash(v):
     return "-" if v is None else str(v)
 
@@ -352,9 +393,9 @@ def reported(row):
 def trend(pt):
     """One line per started round: `r<n> blocking=… rejected=… induced=…
     pending=… delta=…`."""
-    return ["r%d blocking=%s rejected=%s induced=%s pending=%s delta=%s"
+    return ["r%d blocking=%s rejected=%s induced=%s pending=%s delta=%s%s"
             % (k, dash(r["blocking"]), dash(r["rejected"]), dash(r["induced"]), dash(r["pending"]),
-               delta_text(r["delta"]))
+               delta_text(r["delta"]), " timeout" if r["timeout"] else "")
             for k, r in sorted(pt["rounds"].items()) if k >= 1]
 
 
@@ -392,8 +433,8 @@ def ask_user(point, pt, head, with_trend=True):
 
 def decide(st, task_tier, point, with_trend=True):
     """Whether round latest+1 of <point> may start: (code, message).
-    code: ok | closed | needs-result | needs-grant | not-converging |
-    needs-check | escalated."""
+    code: ok | closed | needs-result | timed-out | needs-grant |
+    not-converging | needs-check | escalated."""
     pt = st["points"][point]
     last = latest(pt) or 0
     n = last + 1
@@ -401,6 +442,22 @@ def decide(st, task_tier, point, with_trend=True):
         return "closed", (
             "评审点 %s 已在第 %d 轮关闭（%s）。要重开，先运行 `%s open %s --stage %s`（生成新的一组记录），再 start。"
             % (point, pt["closed"]["round"], pt["closed"]["outcome"], cli(), point, pt["stage"]))
+    # §13.4: a round that ran out of time is not waited for, not re-dispatched
+    # and not passed over — the user decides what happens next.
+    if last >= 1 and pt["rounds"][last]["timeout"] is not None:
+        if n in pt["grants"]:
+            return "ok", ""
+        return "timed-out", "\n".join([
+            "评审点 %s 第 %d 轮超时：到时限没有交出报告，已停止等待。不要自行重派，也不要悄悄关闭。" % (point, last),
+            "下一步：在这次回复里告诉用户这一轮评的是什么、已经有哪些验证（测试结果、之前各轮的结论、CI），请用户三选一。"
+            "报告里已经写下的发现照常裁决和修复，但不记 result：这一轮没有评完。",
+            "选项：",
+            "  (1) 再评一轮（这一轮没有结论，下一轮按同样的模式重评；评审对象太大就先拆开）：用户同意后 "
+            "`%s grant %s --reason <用户的原话要点>`，再 `%s start %s`" % (cli(), point, cli(), point),
+            "  (2) 不再评审，按现有验证继续：这一轮没评完写进 residual-risks.md 的 `## 接受的遗留问题`，然后 "
+            "`%s close %s --outcome residual --by user --reason <用户的原话要点>`" % (cli(), point),
+            "  (3) 拆成后续任务：`%s close %s --outcome split --by user --reason <用户的原话要点>`" % (cli(), point),
+        ])
     if last >= 1 and pt["rounds"][last]["blocking"] is None:
         return "needs-result", (
             "评审点 %s 第 %d 轮还没有记录结果。先运行 `%s`，再开第 %d 轮。"
@@ -461,11 +518,12 @@ def now():
 
 
 def review_line(point, stage, kind, n, started, blocking=None, behavior=None, tier=None, reason=None,
-                rejected=None, induced=None, pending=None, delta=None):
+                rejected=None, induced=None, pending=None, delta=None, timeout=None):
     return ("- Review: point=%s; stage=%s; kind=%s%s; round=%d; started=%d; blocking=%s; rejected=%s; behavior=%s; "
-            "induced=%s; pending=%s%s%s") % (
+            "induced=%s; pending=%s%s%s%s") % (
         point, stage, kind, "; tier=" + tier if tier else "", n, started, dash(blocking), dash(rejected),
         dash(behavior), dash(induced), dash(pending), "; delta=" + delta_text(delta) if delta else "",
+        "; timeout=%d" % timeout if timeout else "",
         "; mode=full; reason=" + reason if reason else "")
 
 
@@ -475,7 +533,7 @@ def rewrite(pt, n, **change):
     r.update(change)
     return review_line(r["point"], r["stage"], r["kind"], r["round"], r["started"], r["blocking"],
                        r["behavior"], r["tier"], r["reason"] if r["forced"] else None, r["rejected"],
-                       r["induced"], r["pending"], r["delta"])
+                       r["induced"], r["pending"], r["delta"], r["timeout"])
 
 
 # -------------------------------------------------------------- snapshots ---
@@ -849,7 +907,7 @@ def describe(st, task_tier, point):
     hist = "→".join("-" if pt["rounds"][k]["blocking"] is None else str(pt["rounds"][k]["blocking"])
                     for k in sorted(pt["rounds"]) if k >= 1) or "-"
     n = last + 1
-    mode = round_mode(n, False)
+    mode = round_mode(n, redo_full(pt, n))
     closed = "%s@%d" % (pt["closed"]["outcome"], pt["closed"]["round"]) if pt["closed"] else "no"
     return ("%s stage=%s kind=%s tier=%s round=%d blocking=%s rejected=%s behavior=%s history=%s cap=%s closed=%s "
             "next=%d mode=%s cross-harness=%s gate=%s"
@@ -924,7 +982,7 @@ def cmd_open(path, args):
 
 def cmd_start(path, args):
     if not args:
-        die("usage: review-round.sh start <point> [--full --reason <text>] [--docs <path>...]")
+        die("usage: review-round.sh start <point> [--full --reason <text>] [--limit <minutes>] [--docs <path>...]")
     point = valid_point(args[0])
     rest, docs, i = [], None, 1
     while i < len(args):
@@ -939,7 +997,9 @@ def cmd_start(path, args):
             i += 1
     if docs is not None and not docs:
         die("--docs needs at least one path")
-    o = opts_of(rest, ("--reason",), ("--full",))
+    o = opts_of(rest, ("--reason", "--limit"), ("--full",))
+    if "limit" in o and not re.fullmatch(BUDGET_RE, o["limit"]):
+        die("--limit must be minutes (1..999)")
     full = bool(o.get("full"))
     if full:
         reason = reason_of(o)
@@ -955,7 +1015,9 @@ def cmd_start(path, args):
         if code != "ok":
             raise Refused(msg)
         n = (latest(pt) or 0) + 1
-        forced = full and n >= 2
+        redo = redo_full(pt, n)
+        forced = (full or redo) and n >= 2
+        why = reason if full else "第 %d 轮超时，没有评完" % (n - 1)
         # The revision is measured on design points only (§11.6): prose has
         # no compiler or tests to settle it, implementation has.
         delta, lines = None, []
@@ -971,11 +1033,28 @@ def cmd_start(path, args):
                                          (pt["rounds"].get(n - 1) or {}).get("delta"))
         elif docs is not None:
             lines = ["note: 修订量只在 design 评审点计量，--docs 已忽略"]
-        new = append_rows(text, [review_line(point, pt["stage"], pt["kind"], n, now(), tier=point_tier(pt),
-                                             reason=reason if forced else None, delta=delta)])
-        verify(new, lambda s: point in s["points"] and latest(s["points"][point]) == n)
         mode = round_mode(n, forced)
-        return new, (n, mode, cross_harness(effective(task_tier, pt), pt["stage"], mode, n), lines)
+        tier = effective(task_tier, pt)
+        budget = int(o["limit"]) if "limit" in o else budget_of(tier)
+        t = now()
+        new = append_rows(text, [review_line(point, pt["stage"], pt["kind"], n, t, tier=point_tier(pt),
+                                             reason=why if forced else None, delta=delta)])
+        verify(new, lambda s: point in s["points"] and latest(s["points"][point]) == n)
+        if budget:
+            # The limit is a wait declaration the watchdog already honours in
+            # every phase a review runs in: no second timer (§13.4).
+            row = "- Expect: key=%s; kind=wait; at=%d; ref=-; reason=%s" % (
+                wait_key(point), t + budget * 60,
+                "评审点 %s 第 %d 轮的时限（%d 分钟）到了：报告已经写完就照常裁决、记 result；还没有就停掉评审者，运行 `%s timeout %s`"
+                % (point, n, budget, cli(), point))
+            try:
+                parse_expect(row[len("- Expect: "):])
+                new = apply_rows(drop_wait(new, point), lambda l: False, [row])
+                lines.append("limit=%dm deadline=%s" % (
+                    budget, _dt.datetime.fromtimestamp(t + budget * 60).strftime("%H:%M")))
+            except (SystemExit, ValueError) as e:
+                lines.append("note: 这一轮的时限（%d 分钟）没有登记成到点提醒（%s）；用 expect.sh 自己声明一个 wait" % (budget, e))
+        return new, (n, mode, cross_harness(tier, pt["stage"], mode, n), lines)
 
     n, mode, xh, lines = edit(path, change)
     print("round=%d mode=%s cross-harness=%s" % (n, mode, xh))
@@ -1032,8 +1111,9 @@ def cmd_result(path, args):
                 "blockings of this point still wait on a user answer, earlier rounds' included. 0 when none. %s"
                 % (n, point, " and ".join(filter(None, [", ".join("--" + k for k in missing[:-1]), "--" + missing[-1]])),
                    usage))
-        line = rewrite(pt, n, blocking=b, behavior=m, rejected=rj, induced=part["induced"], pending=part["pending"])
-        new = replace_line(text, pt["index"][n], line)
+        line = rewrite(pt, n, blocking=b, behavior=m, rejected=rj, induced=part["induced"], pending=part["pending"],
+                       timeout=None)
+        new = drop_wait(replace_line(text, pt["index"][n], line), point)
         verify(new, lambda s: s["points"][point]["rounds"].get(n, {}).get("blocking") == b)
         return new, (line, n, read_state(new), task_tier)
 
@@ -1061,6 +1141,32 @@ def cmd_result(path, args):
         code, msg = decide(st, task_tier, point)
         if code != "ok":
             print("note: 下一轮现在还不能开——" + msg)
+
+
+def cmd_timeout(path, args):
+    if not args:
+        die("usage: review-round.sh timeout <point>")
+    point = valid_point(args[0])
+    opts_of(args[1:], ())
+
+    def change(text, st, task_tier):
+        pt = open_point(st, point)
+        n = latest(pt) or 0
+        if n < 1:
+            die("point %s has not started a round" % point)
+        if pt["rounds"][n]["blocking"] is not None:
+            die("round %d of %s already has a result" % (n, point))
+        if pt["rounds"][n]["timeout"] is not None:
+            return None, (None, read_state(text), task_tier)
+        line = rewrite(pt, n, timeout=now())
+        new = drop_wait(replace_line(text, pt["index"][n], line), point)
+        verify(new, lambda s: s["points"][point]["rounds"].get(n, {}).get("timeout") is not None)
+        return new, (line, read_state(new), task_tier)
+
+    line, st, task_tier = edit(path, change)
+    if line:
+        print(line)
+    print(decide(st, task_tier, point)[1])
 
 
 def cmd_grant(path, args):
@@ -1144,7 +1250,7 @@ def cmd_close(path, args):
             raise Refused("以 %s 关闭评审点 %s 是用户在三选一里做的决定（§4.4、§11.3 第 8 条）。用户明确选择后再运行 "
                           "`%s close %s --outcome %s --by user --reason <用户的原话要点>`。" % (outcome, point, cli(), point, outcome))
         line = "- Review-Close: point=%s; round=%d; outcome=%s; at=%d; reason=%s" % (point, n, outcome, now(), reason)
-        new = append_rows(text, [line])
+        new = drop_wait(append_rows(text, [line]), point)
         verify(new, lambda s: s["points"][point]["closed"] is not None)
         return new, line
 
@@ -1262,7 +1368,7 @@ def _match(tasks, point, rnd, mode):
     for pt, t in found:
         last = latest(pt) or 0
         if pt["closed"] is None and last == n and round_mode(n, pt["rounds"][n]["forced"]) == mode \
-                and pt["rounds"][n]["blocking"] is None:
+                and pt["rounds"][n]["blocking"] is None and pt["rounds"][n]["timeout"] is None:
             return ("ok", effective(t, pt))
     pt = found[0][0]
     last = latest(pt) or 0
@@ -1270,6 +1376,9 @@ def _match(tasks, point, rnd, mode):
         return ("评审点 %s 第 %d 轮已经记录了结果（result），不能再用这一轮的标记派发评审（§10.8-2）。"
                 "需要再评审就先 `%s start %s` 开新的一轮（它会检查轮次上限），再用它输出的标记派发"
                 % (point, n, cli(), point))
+    if pt["closed"] is None and last == n and n >= 1 and pt["rounds"][n]["timeout"] is not None:
+        return ("评审点 %s 第 %d 轮已记为超时，不能再用这一轮的标记派发评审。用户同意再开一轮后 `%s grant %s --reason …`，"
+                "再 `%s start %s`" % (point, n, cli(), point, cli(), point))
     if pt["closed"] is not None:
         return "评审点 %s 已经关闭（%s）：要重开先 `%s open %s`，再 start" % (point, pt["closed"]["outcome"], cli(), point)
     if last < 1:
@@ -1357,10 +1466,10 @@ def main(argv):
     if len(argv) < 3:
         die("missing status file")
     path, args = argv[2], argv[3:]
-    cmds = {"open": cmd_open, "start": cmd_start, "result": cmd_result, "grant": cmd_grant,
+    cmds = {"open": cmd_open, "start": cmd_start, "result": cmd_result, "timeout": cmd_timeout, "grant": cmd_grant,
             "check": cmd_check, "close": cmd_close, "tier": cmd_tier, "status": cmd_status}
     if op not in cmds:
-        die("unknown command %r (open/start/result/grant/check/close/tier/status)" % op)
+        die("unknown command %r (open/start/result/timeout/grant/check/close/tier/status)" % op)
     try:
         cmds[op](path, args)
     except Refused as r:

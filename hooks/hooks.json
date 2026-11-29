@@ -196,6 +196,11 @@
             "type": "command",
             "command": "zyz_hook_plugin_root=\"${PLUGIN_ROOT:-${ZYZ_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-}}}}\"; if [ -z \"$zyz_hook_plugin_root\" ]; then exit 0; fi; \"$zyz_hook_plugin_root/hooks/scripts/start-watchdog.sh\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "zyz_hook_plugin_root=\"${PLUGIN_ROOT:-${ZYZ_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-}}}}\"; if [ -z \"$zyz_hook_plugin_root\" ]; then exit 0; fi; \"$zyz_hook_plugin_root/hooks/scripts/compact-restore.sh\"",
+            "timeout": 10
           }
         ]
       }
