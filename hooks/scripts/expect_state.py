@@ -388,6 +388,35 @@ class _Lock:
         self.f.close()
 
 
+def apply_rows(text, drop, add, where="status.md"):
+    """Pure half of edit_rows: <text> with the Agent State rows for which
+    drop(line) is true removed and `add` appended after the section's last
+    non-comment line (the section is created when missing). Callers that
+    already hold the lock (review_round.py) use it directly."""
+    sections, lines, head, last = scan(text)
+    if sections > 1:
+        raise SystemExit("expect: %s has %d '## Agent State' sections; fix it by hand first" % (where, sections))
+    all_lines = text.split("\n")
+    kill = {i for i, line in lines if drop(line)}
+    if sections == 0:
+        kept = [l for i, l in enumerate(all_lines) if i not in kill]
+        while kept and kept[-1] == "":
+            kept.pop()
+        return "\n".join(kept + ["", HEADING, ""] + add + [""])
+    while last in kill:  # the anchor itself is being removed
+        last = max([i for i, _ in lines if i < last and i not in kill and _.strip()] or [head])
+    out = []
+    for i, l in enumerate(all_lines):
+        if i in kill:
+            continue
+        out.append(l)
+        if i == last:
+            if last == head:
+                out.append("")
+            out.extend(add)
+    return "\n".join(out)
+
+
 def edit_rows(path, drop, add, verify=None):
     """Under the lock: remove Agent State rows for which drop(line) is true,
     append `add` after the section's last non-comment line (creating the
@@ -396,29 +425,7 @@ def edit_rows(path, drop, add, verify=None):
     is an error, never a silent success."""
     with _Lock(path):
         text, nl = read_text(path)
-        sections, lines, head, last = scan(text)
-        if sections > 1:
-            raise SystemExit("expect: %s has %d '## Agent State' sections; fix it by hand first" % (path, sections))
-        all_lines = text.split("\n")
-        kill = {i for i, line in lines if drop(line)}
-        if sections == 0:
-            kept = [l for i, l in enumerate(all_lines) if i not in kill]
-            while kept and kept[-1] == "":
-                kept.pop()
-            out = kept + ["", HEADING, ""] + add + [""]
-        else:
-            while last in kill:  # the anchor itself is being removed
-                last = max([i for i, _ in lines if i < last and i not in kill and _.strip()] or [head])
-            out = []
-            for i, l in enumerate(all_lines):
-                if i in kill:
-                    continue
-                out.append(l)
-                if i == last:
-                    if last == head:
-                        out.append("")
-                    out.extend(add)
-        new = "\n".join(out)
+        new = apply_rows(text, drop, add, path)
         if verify is not None and not verify(new):
             raise SystemExit("expect: refusing to write — the change would not take effect in %s (unusual comment or heading layout?)" % path)
         write_atomic(path, new.replace("\n", nl) if nl != "\n" else new)

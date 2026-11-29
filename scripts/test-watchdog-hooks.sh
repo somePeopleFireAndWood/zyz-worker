@@ -93,7 +93,7 @@ raise SystemExit(0 if ok else 1)' "$3" "$4"
 # ---------------------------------------------------------------------------
 # T1 — layout, exec bits, syntax
 # ---------------------------------------------------------------------------
-HOOK_SCRIPTS="hooks/scripts/lib.sh hooks/scripts/heartbeat.sh hooks/scripts/subagent-track.sh hooks/scripts/status-freshness.sh hooks/scripts/post-agent-flush.sh hooks/scripts/stop-gate-subagent.sh hooks/scripts/stop-gate-main.sh hooks/scripts/dispatch-scope-guard.sh hooks/scripts/checkout-guard.sh hooks/scripts/start-watchdog.sh hooks/scripts/agent-runtime-state.sh hooks/scripts/task-pointer.sh hooks/scripts/review-gate.sh hooks/scripts/review-round.sh hooks/scripts/teammate-track.sh"
+HOOK_SCRIPTS="hooks/scripts/lib.sh hooks/scripts/heartbeat.sh hooks/scripts/subagent-track.sh hooks/scripts/status-freshness.sh hooks/scripts/post-agent-flush.sh hooks/scripts/stop-gate-subagent.sh hooks/scripts/stop-gate-main.sh hooks/scripts/dispatch-scope-guard.sh hooks/scripts/checkout-guard.sh hooks/scripts/start-watchdog.sh hooks/scripts/compact-restore.sh hooks/scripts/agent-runtime-state.sh hooks/scripts/task-pointer.sh hooks/scripts/review-gate.sh hooks/scripts/review-round.sh hooks/scripts/teammate-track.sh"
 for f in $HOOK_SCRIPTS monitors/watchdog.sh hooks/hooks.json monitors/monitors.json hooks/README.md; do
     if [ -f "$f" ]; then pass "T1 exists: $f"; else fail "T1 exists: $f" "missing"; fi
 done
@@ -193,6 +193,9 @@ expected_by_id = {
     "SessionEnd[0].hooks[0]": "notify.sh",
     "SessionEnd[0].hooks[1]": "main-state.sh",
     "SessionStart[0].hooks[0]": "start-watchdog.sh",
+    # After a compaction the summary carries neither the prompts nor the
+    # user's mid-task decisions: point the main agent back at them.
+    "SessionStart[0].hooks[1]": "compact-restore.sh",
 }
 expected_targets = collections.Counter(expected_by_id.values())
 
@@ -229,13 +232,13 @@ for command_id, command in commands:
 
 actual_targets = collections.Counter(targets)
 actual_by_id = {command_id: target for (command_id, _), target in zip(commands, targets)}
-if len(commands) == 21 and actual_by_id == expected_by_id and actual_targets == expected_targets:
+if len(commands) == 22 and actual_by_id == expected_by_id and actual_targets == expected_targets:
     emit("PASS", "T2R_static_exact_thirteen_commands_and_targets")
 else:
     emit("FAIL", "T2R_static_exact_thirteen_commands_and_targets",
          f"count={len(commands)} targets={dict(actual_targets)} shape={shape_errors}")
 
-if len(prefixes) == 21 and len(set(prefixes)) == 1:
+if len(prefixes) == 22 and len(set(prefixes)) == 1:
     emit("PASS", "T2R_static_uniform_resolution_prefix_all_thirteen")
 else:
     emit("FAIL", "T2R_static_uniform_resolution_prefix_all_thirteen",
@@ -252,7 +255,7 @@ for command_id, command in commands:
         shape_errors.append(f"{command_id}: resolution is not assigned to a private zyz plugin-root variable")
     else:
         private_assignments.append(match.group(1))
-if len(private_assignments) == 21 and len(set(private_assignments)) == 1:
+if len(private_assignments) == 22 and len(set(private_assignments)) == 1:
     emit("PASS", "T2R_static_exact_chain_assigned_to_one_private_variable_all_thirteen")
 else:
     emit("FAIL", "T2R_static_exact_chain_assigned_to_one_private_variable_all_thirteen", "; ".join(shape_errors))
@@ -1157,6 +1160,8 @@ p_rule "what depends on the answer keeps its text until the user answers" "$RC" 
 p_rule "standard tier stops early when round 2 does not converge" "$RC" E '不为零.*不少于第 1 轮'
 p_rule "a stopped point goes to the user with three options" "$RC" F 'grant <point>' F '--outcome residual --by user' F '--outcome split --by user'
 p_rule "every round dispatches a fresh review-agent" "$S" E '新派发.*SendMessage'
+p_rule "a round that runs out of time is recorded, not waited for" "$RC" F 'timeout <point>'
+p_rule "a gap outside the change is listed for the user, not graded" "$RC" F '改动之外的缺口'
 # -- the commands that drive the ledger (literals review-round.sh / the gate read)
 p_rule "the tier is the status file's Tier row" "$S" F '- Tier:'
 p_rule "the tier is written through the script" "$M" F 'review-round.sh tier '
@@ -1173,8 +1178,8 @@ p_rule "key mechanisms are listed for the user's review, in any tier" "$DDD" E '
 p_rule "strict tier: test-agent writes the tests of the key mechanisms" "$S" E '## 关键机制.*test-agent'
 p_sections "the design template keeps the sections the flow reads" "$TPL/design-doc.md" has \
     '## 快速审阅' '## 范围边界' '## 场景' '## 发生时再查' '## 关键机制' '## 拆分' '## 测试计划'
-p_sections "the residual list is two sections, one line per entry" "$TPL/residual-risks.md" exact \
-    '## 后续对抗任务' '## 接受的遗留问题'
+p_sections "the residual list is three sections, one line per entry" "$TPL/residual-risks.md" exact \
+    '## 后续对抗任务' '## 改动之外的缺口' '## 接受的遗留问题'
 # -- done conditions and the shared tree
 p_rule "the main agent does not review an implementation itself" "$S" F '不亲自评审'
 p_rule "a new test fails on the code before the change" "$IA" E '改动前.*负对照'

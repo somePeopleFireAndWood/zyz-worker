@@ -366,6 +366,48 @@ check "S6 Codex watchdog scans the payload session's task" "$(grep -qF "tb/statu
 check "S6 Codex watchdog ignores a Claude id leaked into its env" "$(! grep -qF "ta/status.md" "$log" 2>/dev/null; echo $?)" "log=[$(cat "$log" 2>/dev/null)]"
 
 # ---------------------------------------------------------------------------
+# S6b  compact-restore.sh: after a compaction, name the files to read again
+#
+# The summary that replaces the conversation carries neither the prompts nor
+# the user's mid-task decisions; a session observed over two days was compacted
+# six times and never read the two prompts in full again.
+# ---------------------------------------------------------------------------
+cr() { # <cwd> <session-id> <source> [extra-json]
+    printf '{"cwd":"%s","session_id":"%s","hook_event_name":"SessionStart","source":"%s"%s}' "$1" "$2" "$3" "${4:-}" \
+        | env CLAUDE_CODE_SESSION_ID="$2" bash "$H/compact-restore.sh" 2>&1
+}
+D="$TMP/s6b"
+mk_task "$D" ta implementation
+mk_task "$D" tb design
+mk_task "$D" tc done
+: > "$D/.zyz-worker/tasks/ta/decisions.md"
+point "$D" "$SA" "$D/.zyz-worker/tasks/ta" "$D/.zyz-worker/tasks/tb" "$D/.zyz-worker/tasks/tc"
+out="$(cr "$D" "$SA" compact)"
+check "S6b after a compaction the session's unfinished tasks are named" \
+    "$(printf '%s' "$out" | grep -q '任务 ta ' && printf '%s' "$out" | grep -q '任务 tb '; echo $?)" "got [$out]"
+check "S6b ... one line per task, a finished task gets none" \
+    "$([ "$(printf '%s\n' "$out" | grep -c '上下文刚被压缩')" = 2 ] && ! printf '%s' "$out" | grep -q '任务 tc '; echo $?)" "got [$out]"
+check "S6b the line names both prompts, the status file and decisions.md" \
+    "$(printf '%s\n' "$out" | grep '任务 ta ' | grep -F 'skills/execute-task/SKILL.md' | grep -F 'prompts/main-agent.md' \
+        | grep -F "$D/.zyz-worker/tasks/ta/status.md" | grep -qF "$D/.zyz-worker/tasks/ta/decisions.md"; echo $?)" "got [$out]"
+check "S6b a task without decisions.md does not name one" \
+    "$(! printf '%s\n' "$out" | grep '任务 tb ' | grep -q 'decisions.md'; echo $?)" "got [$out]"
+check "S6b the files it names exist" \
+    "$(for f in $(printf '%s\n' "$out" | grep '任务 ta ' | grep -oE '/[^、—]*(SKILL|main-agent)\.md'); do [ -f "$f" ] || exit 1; done; echo $?)" "got [$out]"
+for src in startup resume clear; do
+    out="$(cr "$D" "$SA" "$src")"
+    check "S6b source=$src -> silent" "$([ -z "$out" ]; echo $?)" "got [$out]"
+done
+out="$(cr "$D" "$SA" compact ',"agent_id":"a1b2"')"
+check "S6b a subagent's own compaction -> silent" "$([ -z "$out" ]; echo $?)" "got [$out]"
+out="$(cr "$D" "$SB" compact)"
+check "S6b a session that armed no task -> silent" "$([ -z "$out" ]; echo $?)" "got [$out]"
+out="$(printf 'not json' | bash "$H/compact-restore.sh" 2>&1)"; rc=$?
+check "S6b unreadable input -> silent, exit 0" "$([ -z "$out" ] && [ "$rc" = 0 ]; echo $?)" "rc=$rc got [$out]"
+out="$(printf '{"cwd":"%s","session_id":"%s","source":"compact"}' "$D" "$SA" | env CLAUDE_CODE_SESSION_ID="$SA" ZYZ_HOOKS_DISABLE=1 bash "$H/compact-restore.sh" 2>&1)"
+check "S6b ZYZ_HOOKS_DISABLE=1 -> silent" "$([ -z "$out" ]; echo $?)" "got [$out]"
+
+# ---------------------------------------------------------------------------
 # S9  a session that never armed is completely silent (11-04 incident)
 #
 # The tipsy-ab-config session a07d11fb never ran execute-task, yet received

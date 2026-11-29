@@ -863,6 +863,23 @@ if [ -z "$out" ]; then pass "N16p5 design: stopped with no executor (the approva
 write_status awaiting-confirmation "- Expect: key=rev; kind=wait; at=$((NOW - 30)); ref=-; reason=x" "$LIST_ST"; reset_runtime
 out="$(run_wd)"
 if [ -z "$out" ]; then pass "N16p6 awaiting-confirmation: a due wait is still not reported"; else fail "N16p6 awaiting-confirmation" "out=[$out]"; fi
+# #34: a review round's time limit is a wait declared by review-round.sh start;
+# when it comes due the reminder names the timeout command and does not offer
+# to move the deadline (the generic text does).
+RR="hooks/scripts/review-round.sh"
+printf '# s\n\n## 元数据\n\n- Current Phase: implementation\n- Tier: fast\n\n## Agent State\n\n- 主 agent: x\n\n## SubTasks\n\n- SubTask ID: ST4\n- Committed:\n\n## 评审收口\n' > "$ROOT/status.md"; reset_runtime
+bash "$RR" --task "$ROOT" open impl-a --stage impl >/dev/null
+ZYZ_REVIEW_NOW="$((NOW - 4000))" bash "$RR" --task "$ROOT" start impl-a >/dev/null
+out="$(run_wd)"
+if printf '%s' "$out" | grep -q '评审点 impl-a 第 1 轮的时限（60 分钟）到了' && printf '%s' "$out" | grep -q 'review-round.sh timeout impl-a'; then
+    pass "N16p7 a review round past its limit wakes the main agent, naming the timeout command"; else fail "N16p7 review limit due" "out=[$out]"; fi
+if printf '%s' "$out" | grep -q '重新 set' || ! printf '%s' "$out" | grep -q '不要延长时限'; then fail "N16p8 the reminder must not offer a later deadline" "out=[$out]"; else pass "N16p8 ... and does not offer to move the deadline"; fi
+bash "$RR" --task "$ROOT" timeout impl-a >/dev/null
+out="$(run_wd)"
+if printf '%s' "$out" | grep -q '时限'; then fail "N16p9 reminded after timeout" "out=[$out]"; else pass "N16p9 after timeout the reminder is gone"; fi
+write_status implementation "- Expect: key=review-notes; kind=wait; at=$((NOW - 30)); ref=-; reason=等同事的评审意见" "$LIST_ST"; reset_runtime
+out="$(run_wd)"
+if is_due "$out" review-notes; then pass "N16p10 a hand-written wait whose key starts with review- keeps the generic reminder"; else fail "N16p10 hand-written review- key" "out=[$out]"; fi
 # M9 + N2: what counts as "scheduled" for observing.
 write_status observing "" "$LIST_ST"; reset_runtime
 exp set q user --reason "等用户确认对账口径" >/dev/null

@@ -23,10 +23,17 @@
 
 `checkout-guard.sh`（PreToolUse hook）会在目标文件有未提交修改时拒绝 `git checkout <file>` / `git restore <file>` 和 `git stash`。工作还是丢了时按 `references/recovery.md` 从会话记录恢复。
 
+## 开 PR
+
+- 快速档、标准档：每个能独立合并的改动一个分支，评审点关闭后各开一个 PR。
+- 严格档：各分支的评审点关闭后合到一个汇总分支，汇总测试和汇总评审之后对汇总分支开一个 PR。
+- 编排模式下 lane 分支并回 worker 的任务分支，不各自开 PR（`references/orchestration-mode.md`）。
+- 基线分支进了新提交：对还没合并的分支试合（`git merge-tree --write-tree`），有冲突的把基线合进分支、重跑测试再推。
+
 ## 合并到基线分支
 
 - 只在用户明确指示时做：独立模式下在对话里，编排模式下由编排器在收到 `## Pending Merge Approval` 的令牌后执行，worker 不合并。
-- 快速档在合并、打 tag、发布之前问用户。
+- 合并前先 fetch，确认基线分支的头是分支头的祖先，CI 和评审覆盖的是当前的分支头。
 
 ## 多 worktree 任务
 

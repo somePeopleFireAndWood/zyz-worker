@@ -487,7 +487,7 @@ has "$(rr status d)" "next=3 mode=incremental cross-harness=no" "C status agrees
 [ "$(startline i)" = "round=2 mode=incremental cross-harness=no" ] && pass "C standard impl r2: incremental, no cross-harness" || fail "C standard impl r2"
 [ "$(startline a 2)" = "round=1 mode=full cross-harness=no" ] && pass "C standard aggregate r1: no cross-harness (§12.12-1)" || fail "C standard aggregate r1"
 [ "$(startline a)" = "round=2 mode=incremental cross-harness=no" ] && pass "C standard aggregate r2: no cross-harness" || fail "C standard aggregate r2"
-[ "$(rr start a --full --reason "结构改了" 2>&1)" = "round=3 mode=full cross-harness=no" ] && pass "C standard aggregate forced full round: no cross-harness" || fail "C standard aggregate forced full"
+[ "$(rr start a --full --reason "结构改了" 2>&1 | head -1)" = "round=3 mode=full cross-harness=no" ] && pass "C standard aggregate forced full round: no cross-harness" || fail "C standard aggregate forced full"
 rr result a --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
 has "$(rr status a)" "next=4 mode=incremental cross-harness=no" "C status agrees for aggregate"
 # ... a single point raised to strict on that standard task
@@ -512,7 +512,7 @@ has "$(rr status d)" "next=4 mode=incremental cross-harness=yes" "C status agree
 [ "$(rr start i --full --reason "结构改了" 2>&1)" = "round=3 mode=full cross-harness=yes" ] && pass "C strict impl forced full round: cross-harness" || fail "C strict impl forced full"
 [ "$(startline a 2)" = "round=1 mode=full cross-harness=yes" ] && pass "C strict aggregate r1: cross-harness" || fail "C strict aggregate r1"
 [ "$(startline a)" = "round=2 mode=incremental cross-harness=no" ] && pass "C strict aggregate r2: no cross-harness" || fail "C strict aggregate r2"
-[ "$(rr start a --full --reason "结构改了" 2>&1)" = "round=3 mode=full cross-harness=no" ] && pass "C strict aggregate forced full round: still no cross-harness (§10.8-7)" || fail "C strict aggregate forced full"
+[ "$(rr start a --full --reason "结构改了" 2>&1 | head -1)" = "round=3 mode=full cross-harness=no" ] && pass "C strict aggregate forced full round: still no cross-harness (§10.8-7)" || fail "C strict aggregate forced full"
 # ZYZ_CROSS_REVIEW=off wins on a round that would be `yes`
 rr open off --stage design >/dev/null
 [ "$(ZYZ_CROSS_REVIEW=off bash "$RR" --task "$T" start off 2>&1 | head -1)" = "round=1 mode=full cross-harness=no" ] \
@@ -630,7 +630,13 @@ lines = after.split("\n")
 new = [i for i, l in enumerate(lines) if l.startswith("- Review: point=ok; stage=impl; kind=main; round=1;")]
 assert len(new) == 1, new
 i = new[0]
-assert "\n".join(lines[:i] + lines[i + 1:]) == before, "text other than the new row changed"
+# The round's time limit is a declaration in `## Agent State` (the section is
+# created at the end when the file has none); nothing else may differ.
+rest = "\n".join(lines[:i] + lines[i + 1:])
+cut = rest.rfind("\n\n## Agent State\n")
+if cut >= 0 and "- Expect: key=review-ok; kind=wait;" in rest[cut:]:
+    rest = rest[:cut] + "\n"
+assert rest.rstrip("\n") == before.rstrip("\n"), "text other than the new row changed"
 assert lines.index("-->") < i < lines.index("## 下一步") and lines.index("## 评审收口") < i, i
 assert lines[i - 1].startswith("- Review-Grant: point=ok; round=1;"), lines[i - 1]
 PY
@@ -838,7 +844,7 @@ rr open impl-main --stage impl >/dev/null
 rr start impl-main >/dev/null; rr result impl-main --blocking 2 >/dev/null
 rr start impl-main --full >/dev/null 2>&1; rc_is "$?" 2 "J --full needs --reason"
 rr start impl-main --reason x >/dev/null 2>&1; rc_is "$?" 2 "J --reason without --full -> exit 2"
-out="$(rr start impl-main --full --reason "结构改了")"
+out="$(rr start impl-main --full --reason "结构改了" | head -1)"
 [ "$out" = "round=2 mode=full cross-harness=no" ] && pass "J start --full: round 2 full (standard tier: no cross-harness)" || fail "J start --full" "$out"
 out="$(gate zyz-worker:review-agent "review-point=impl-main round=2 mode=full")"; [ -z "$out" ] && pass "J gate: forced-full round with mode=full -> allow" || fail "J gate forced full" "$out"
 out="$(gate zyz-worker:review-agent "review-point=impl-main round=2 mode=incremental")"
@@ -848,7 +854,7 @@ denied "$out" && pass "J L5: no incremental exemption on a forced-full round" ||
 rr result impl-main --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
 grep -q '^- Review: point=impl-main; stage=impl; kind=main; round=2; started=[0-9]*; blocking=1; rejected=0; behavior=-; induced=0; pending=0; mode=full; reason=结构改了$' "$T/status.md" \
     && pass "J forced-full row keeps mode=full through result" || fail "J forced row" "$(grep 'round=2' "$T/status.md")"
-out="$(rr start impl-main)"; [ "$out" = "round=3 mode=incremental cross-harness=no" ] && pass "J the round after a forced one is incremental again" || fail "J r3" "$out"
+out="$(rr start impl-main | head -1)"; [ "$out" = "round=3 mode=incremental cross-harness=no" ] && pass "J the round after a forced one is incremental again" || fail "J r3" "$out"
 rr result impl-main --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
 rr start impl-main >/dev/null 2>&1; rc_is "$?" 3 "J a forced-full round counts toward the cap"
 # close
@@ -889,7 +895,7 @@ rr start other >/dev/null 2>&1; rc_is "$?" 3 "J a closed point under its cap sti
 # reopen: a new set of records, the old ones kept
 rr open impl-main >/dev/null; rc_is "$?" 0 "J reopen a closed point (stage taken from its records)"
 [ "$(grep -c '^- Review: point=impl-main; stage=impl; kind=main; round=0;' "$T/status.md")" -eq 2 ] && pass "J reopen appends a new round=0 row, history kept" || fail "J reopen row"
-out="$(rr start impl-main)"; [ "$out" = "round=1 mode=full cross-harness=no" ] && pass "J reopened point counts from round 1" || fail "J reopen start" "$out"
+out="$(rr start impl-main | head -1)"; [ "$out" = "round=1 mode=full cross-harness=no" ] && pass "J reopened point counts from round 1" || fail "J reopen start" "$out"
 out="$(gate zyz-worker:review-agent "review-point=impl-main round=1 mode=full")"; [ -z "$out" ] && pass "J gate follows the newest set of records" || fail "J gate reopen" "$out"
 rr result impl-main --blocking 3 >/dev/null
 rc="$(run_rounds impl-main 2)"; rc_is "$rc" 0 "J reopened point gets its own cap (rounds 2..3)"
@@ -1340,8 +1346,8 @@ has "$out" "note: 没有找到可读的设计文档" "L4 ... same note"
 mk_docs "$T" "design/main.md" standard
 lines "$T/design/main.md" 1 5
 rr open im --stage impl >/dev/null; rr open ag --stage aggregate >/dev/null
-[ "$(rr start im)" = "round=1 mode=full cross-harness=no" ] && pass "L4 an impl point prints the round line only" || fail "L4 impl output"
-[ "$(rr start ag)" = "round=1 mode=full cross-harness=no" ] && pass "L4 an aggregate point prints the round line only" || fail "L4 aggregate output"
+[ "$(rr start im | grep -v '^limit=')" = "round=1 mode=full cross-harness=no" ] && pass "L4 an impl point prints the round line only (plus its time limit)" || fail "L4 impl output"
+[ "$(rr start ag | grep -v '^limit=')" = "round=1 mode=full cross-harness=no" ] && pass "L4 an aggregate point prints the round line only (plus its time limit)" || fail "L4 aggregate output"
 [ ! -e "$SNAP" ] && pass "L4 ... and takes no snapshot" || fail "L4 non-design snapshot"
 rr result im --blocking 2 >/dev/null
 out="$(rr start im --docs design/main.md)"; rc=$?
@@ -1734,6 +1740,138 @@ done
 grep -q 'outcome=<passed|residual|split>' "$ROOT/hooks/README.md" && pass "K hooks/README.md gives the three Review-Close outcomes" || fail "K README Review-Close outcomes"
 bash "$RR" 2>&1 | grep -q 'fast and standard are always no' && pass "K review-round.sh usage says cross-harness is strict-only" || fail "K usage cross-harness wording"
 bash "$RR" 2>&1 | grep -q 'round 2 >= max(round 1,' && pass "K review-round.sh usage states the early stop with the zero exception" || fail "K usage early-stop wording"
+
+# ===========================================================================
+echo "--- M: a round's time limit, and a round that ran out of it (§13.4) ---"
+# Issue #34: a fast-tier review ran 66 minutes with no report; nothing limited
+# how long one round may take, and nothing recorded a round that was given up.
+EXP="$ROOT/hooks/scripts/expect.sh"
+ex() { bash "$EXP" --task "$T" "$@"; }
+wait_at() { sed -n 's/^- Expect: key=review-'"$1"'; kind=wait; at=\([0-9]*\);.*/\1/p' "$T/status.md"; }
+m_limit() { # <tier> <stage> <point> -> the limit line of round 1, then of round 2
+    mk_status "$T" "- Tier: $1"
+    rr open "$3" --stage "$2" >/dev/null
+    rr start "$3" | grep '^limit=' | sed 's/ deadline=.*//'
+    rr result "$3" --blocking 1 --rejected 0 >/dev/null
+    rr start "$3" | grep '^limit=' | sed 's/ deadline=.*//'
+}
+[ "$(m_limit fast impl a | tr '\n' ' ')" = "limit=60m limit=60m " ] && pass "M1 fast: 60 min a round, full or incremental" || fail "M1 fast limits" "$(m_limit fast impl a | tr '\n' ' ')"
+[ "$(m_limit standard impl a | tr '\n' ' ')" = "limit=180m limit=180m " ] && pass "M1 standard: 180" || fail "M1 standard limits" "$(m_limit standard impl a | tr '\n' ' ')"
+[ "$(m_limit standard design d | tr '\n' ' ')" = "limit=180m limit=180m " ] && pass "M1 design rounds are limited too" || fail "M1 design limits"
+[ -z "$(m_limit strict impl a)" ] && pass "M1 strict: no limit" || fail "M1 strict has a limit"
+mk_status "$T" ""; rr open a --stage impl >/dev/null
+[ "$(rr start a)" = "round=1 mode=full cross-harness=yes" ] && pass "M1 a task without a tier: no limit, output unchanged" || fail "M1 no-tier output"
+[ -z "$(wait_at a)" ] && pass "M1 ... and no declaration" || fail "M1 no-tier declaration"
+
+# The limit is a wait declaration the watchdog already knows how to bring due.
+mk_status "$T" "- Tier: fast"; rr open a --stage impl >/dev/null
+out="$(ZYZ_REVIEW_NOW=1800000000 rr start a)"
+[ "$(wait_at a)" = "$((1800000000 + 3600))" ] && pass "M2 start declares a wait review-<point> at start + limit" || fail "M2 wait row" "$(grep Expect "$T/status.md")"
+has "$out" "limit=60m deadline=" "M2 start prints the limit and the deadline"
+grep -q '^- Expect: key=review-a; kind=wait; at=[0-9]*; ref=-; reason=.*timeout a' "$T/status.md" \
+    && pass "M2 the reminder names the timeout command" || fail "M2 reminder text"
+python3 - "$T/status.md" <<'PY' && pass "M2 the declaration sits in ## Agent State, the ledger row in ## 评审收口" || fail "M2 sections"
+import sys
+ls = open(sys.argv[1], encoding="utf-8").read().split("\n")
+sec = {}
+cur = None
+for l in ls:
+    if l.startswith("## "):
+        cur = l
+    elif l.startswith("- Expect: key=review-a;"):
+        sec["expect"] = cur
+    elif l.startswith("- Review: point=a;") and "round=1;" in l:
+        sec["review"] = cur
+assert sec == {"expect": "## Agent State", "review": "## 评审收口"}, sec
+PY
+has "$(ZYZ_EXPECT_NOW=1800000100 ex list)" "valid    wait      review-a" "M2 expect.sh reads it as a valid wait"
+has "$(ZYZ_EXPECT_NOW=1800003700 ex list)" "due      wait      review-a" "M2 ... and as due once the limit has passed"
+mk_status "$T" "- Tier: strict"; rr open a --stage impl >/dev/null
+ZYZ_REVIEW_NOW=1800000000 rr start a --limit 10 >/dev/null
+[ "$(wait_at a)" = "$((1800000000 + 600))" ] && pass "M2 --limit sets a limit where the tier has none" || fail "M2 --limit on strict"
+rr start a --limit 0 >/dev/null 2>&1; rc_is "$?" 2 "M2 --limit must be minutes"
+
+# The report arrived: result removes the declaration.
+mk_status "$T" "- Tier: fast"; rr open a --stage impl >/dev/null; rr start a >/dev/null
+ex set other wait --at +1h --reason "别的等待" >/dev/null
+rr result a --blocking 0 --rejected 0 >/dev/null
+[ -z "$(wait_at a)" ] && grep -q '^- Expect: key=other;' "$T/status.md" \
+    && pass "M3 result removes the round's declaration and nothing else" || fail "M3 result cleanup" "$(grep Expect "$T/status.md")"
+
+# No report by the limit: timeout.
+mk_status "$T" "- Tier: fast"; rr open a --stage impl >/dev/null
+rr timeout a >/dev/null 2>&1; rc_is "$?" 2 "M4 timeout before any round -> exit 2"
+rr start a >/dev/null
+out="$(ZYZ_REVIEW_NOW=1800002000 rr timeout a)"; rc_is "$?" 0 "M4 timeout on a round with no result"
+grep -q 'point=a; stage=impl; kind=main; round=1; started=[0-9]*; blocking=-; rejected=-; behavior=-; induced=-; pending=-; timeout=1800002000$' "$T/status.md" \
+    && pass "M4 the row records when the round was given up, with no result" || fail "M4 row" "$(grep 'point=a' "$T/status.md")"
+[ -z "$(wait_at a)" ] && pass "M4 timeout removes the declaration" || fail "M4 declaration left"
+has "$out" "第 1 轮超时" "M4 timeout prints what to tell the user"
+has "$out" "grant a --reason" "M4 ... with the grant command"
+has "$out" "close a --outcome residual --by user" "M4 ... and the close command"
+lacks "$out" "诊断：" "M4 ... without the convergence diagnosis (no round reported anything)"
+out="$(rr start a 2>&1)"; rc_is "$?" 3 "M4 the next round is refused after a timeout"
+has "$out" "第 1 轮超时" "M4 ... saying why"
+has "$(rr status a)" "gate=timed-out" "M4 status shows gate=timed-out"
+has "$(rr status a)" "r1 blocking=- rejected=- induced=- pending=- delta=- timeout" "M4 the trend marks the round"
+out="$(GATE_TIER=fast gate zyz-worker:review-agent "review-point=a round=1 mode=full")"
+has "$out" "已记为超时" "M4 the gate refuses a dispatch on the timed-out round"
+rr close a --outcome passed --reason x >/dev/null 2>&1; rc_is "$?" 3 "M4 a timed-out round cannot close as passed"
+rr timeout a >/dev/null; rc_is "$?" 0 "M4 timeout twice is a no-op"
+[ "$(grep -c 'timeout=1800002000' "$T/status.md")" = 1 ] && pass "M4 ... keeping the first moment" || fail "M4 second timeout rewrote the row"
+
+# The user decides: another round, or close.
+rr grant a --reason "用户：范围收窄再评一轮" >/dev/null
+has "$(rr status a)" "next=2 mode=full" "M5 status: the round after a timed-out full round is full again"
+out="$(rr start a)"; rc_is "$?" 0 "M5 a grant allows the round after a timeout"
+# Nothing was reviewed in round 1: an incremental round 2 would have nothing to
+# verify and could close the point unreviewed.
+has "$out" "round=2 mode=full" "M5 ... a full round again, not an incremental one"
+has "$out" "limit=60m" "M5 ... with a limit of its own"
+grep -q 'point=a; .*round=2; .*mode=full; reason=第 1 轮超时，没有评完$' "$T/status.md" && pass "M5 ... recorded as a forced full round with the reason" || fail "M5 forced row" "$(grep 'round=2' "$T/status.md")"
+out="$(GATE_TIER=fast gate zyz-worker:review-agent "review-point=a round=2 mode=full")"; [ -z "$out" ] && pass "M5 gate allows the full marker" || fail "M5 gate full" "$out"
+out="$(GATE_TIER=fast gate zyz-worker:review-agent "review-point=a round=2 mode=incremental")"
+has "$out" "mode=full" "M5 gate refuses an incremental marker for that round"
+rr result a --blocking 0 --rejected 0 --induced 0 --pending 0 >/dev/null
+rr close a --outcome passed --reason "第 2 轮通过" >/dev/null; rc_is "$?" 0 "M5 the point closes on the round that did report"
+# A timed-out INCREMENTAL round is run again as incremental (round 1's findings
+# are still what it verifies).
+mk_status "$T" "- Tier: standard"; rr open a --stage impl >/dev/null
+rr start a >/dev/null; rr result a --blocking 2 --rejected 0 >/dev/null
+rr start a >/dev/null; rr timeout a >/dev/null
+rr grant a --reason "用户：再评一轮" >/dev/null
+has "$(rr start a)" "round=3 mode=incremental" "M5 the round after a timed-out incremental round is incremental"
+# ... and after a timed-out forced-full round, full.
+mk_status "$T" "- Tier: standard"; rr open a --stage impl >/dev/null
+rr start a >/dev/null; rr result a --blocking 2 --rejected 0 >/dev/null
+rr start a --full --reason "结构改了" >/dev/null; rr timeout a >/dev/null
+rr grant a --reason "用户：再评一轮" >/dev/null
+has "$(rr start a)" "round=3 mode=full" "M5 the round after a timed-out forced-full round is full"
+mk_status "$T" "- Tier: fast"; rr open a --stage impl >/dev/null; rr start a >/dev/null; rr timeout a >/dev/null
+rr close a --outcome residual --reason x >/dev/null 2>&1; rc_is "$?" 3 "M5 closing a timed-out point is the user's call"
+rr close a --outcome residual --by user --reason "用户：不再评审，按现有验证继续" >/dev/null; rc_is "$?" 0 "M5 ... close --by user"
+
+# The report turned up after all: a result undoes the timeout.
+mk_status "$T" "- Tier: standard"; rr open a --stage impl >/dev/null; rr start a >/dev/null; rr timeout a >/dev/null
+rr result a --blocking 1 --rejected 0 >/dev/null; rc_is "$?" 0 "M6 a result can still be entered for a timed-out round"
+grep -q 'point=a; .*round=1; .*blocking=1; rejected=0; behavior=-; induced=-; pending=-$' "$T/status.md" \
+    && pass "M6 ... and the row no longer says timeout" || fail "M6 row" "$(grep 'point=a' "$T/status.md")"
+rr timeout a >/dev/null 2>&1; rc_is "$?" 2 "M6 a round with a result cannot time out"
+out="$(rr start a)"; rc_is "$?" 0 "M6 the next round starts without a grant"
+
+# close removes a declaration left by a round that never got a result.
+mk_status "$T" "- Tier: fast"; rr open a --stage impl >/dev/null; rr start a >/dev/null
+rr close a --outcome residual --by user --reason "用户叫停" >/dev/null
+[ -z "$(wait_at a)" ] && pass "M7 close removes the round's declaration" || fail "M7 close cleanup"
+
+# Two ## Agent State sections: the round still starts, the limit is not armed.
+mk_status "$T" "- Tier: fast"
+printf '\n## Agent State\n\n- 主 agent: x\n\n## Agent State\n' >> "$T/status.md"
+rr open a --stage impl >/dev/null
+out="$(rr start a)"; rc_is "$?" 0 "M8 an Agent State the script cannot edit does not keep the round from starting"
+has "$out" "round=1 mode=full" "M8 ... round recorded"
+has "$out" "note: 这一轮的时限" "M8 ... with a note that the limit is not armed"
+bash "$RR" 2>&1 | grep -q 'review-round.sh timeout <point>' && pass "M9 usage documents timeout" || fail "M9 usage"
 
 echo
 echo "RESULT: $PASSED/$TOTAL checks passed, $FAILED failed"

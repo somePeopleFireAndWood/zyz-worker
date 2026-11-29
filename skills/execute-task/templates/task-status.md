@@ -6,13 +6,12 @@
 
 - 任务 ID:
 - 任务名称:
-- 设计文档: （设计文档路径，不列评审历史文件；快速档写 `change-note.md`）
+- 设计文档: （设计文档路径，不列评审历史文件；快速档写变更说明的路径）
 - Current Phase:
 - Tier:
 <!-- Current Phase 取值：design / implementation / testing / review / delivery / observing / awaiting-confirmation / done。
      Tier 取值：fast / standard / strict；之后的变更用 `review-round.sh tier` 写入。留空 = 无档位。 -->
 - 创建时间:
-- 更新时间:
 
 ## 总目标
 
@@ -70,6 +69,7 @@
 - Review-Check: point=impl-st2; round=3; outcome=continue; at=1764190000; reason=严格档收口检查：blocking 逐轮减少
 - Review-Close: point=design-main; round=3; outcome=residual; at=1764123000; reason=用户：剩余 2 条接受为遗留问题
 - Review-Close: point=impl-st1; round=2; outcome=passed; at=1764210000; reason=第 2 轮 blocking=0、rejected=0、pending=0
+超时的一轮另有 `timeout=<unix>`，没有结果。
 -->
 
 ## 发现台账
@@ -85,7 +85,7 @@
 
 - 单元测试: (ran: <result> | skipped: <reason>)
 - 回归测试: (ran: <result> | skipped: <reason>)
-- E2E: (ran: <result> | skipped: <reason>)
+- E2E: (ran: <result> | skipped: <reason；工程没有提供环境时写用户的原话>)
 - 负对照:
 - 测试命令:
 
@@ -100,7 +100,7 @@
 2. 测试计划各类别跑了，或写明了跳过理由；负对照有记录。
 3. 每个已登记的评审点都已关闭（`review-round.sh status`）。
 4. 没有未处置的 blocking。
-5. `decisions.md` 里没有仍在等回答的问题。
+5. `decisions.md` 里没有仍在等回答的问题；`residual-risks.md` 的 `## 改动之外的缺口` 都已报给用户。
 6. 合并、打 tag、发布之前问用户。
 
 ## 下一步行动
