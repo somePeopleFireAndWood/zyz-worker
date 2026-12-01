@@ -9,7 +9,7 @@
 
 1. 建任务目录，按 `templates/task-status.md` 建 `status.md`，把用户的完整目标记入 `## 总目标`。
 2. 在会话 cwd 下（本对话运行的目录，不是 git 顶层目录）运行 `task-pointer.sh arm <任务目录>`，它写入 `.zyz-worker/sessions/<session-id>`；指针不手写、不交给 subagent。用 `task-pointer.sh show` 确认本会话解析到了这个任务，解析不到就告诉用户 watchdog 未生效。
-3. `review-round.sh tier <fast|standard|strict> --reason <一句理由>` 写入档位。升档：整个任务用 `tier`，单个评审点用 `open <point> --stage … --tier strict`；降档加 `--by user`。
+3. `review-round.sh tier <fast|standard|strict> --reason <一句理由>` 写入档位。用户要求改档时加 `--by user`：整个任务用 `tier`，单个评审点用 `open <point> --stage … --tier <档>`。
 
 ## 提问
 

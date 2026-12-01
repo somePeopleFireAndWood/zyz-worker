@@ -76,14 +76,14 @@
 
 | 命令 | 作用 |
 |---|---|
-| `open <point> --stage design\|impl\|aggregate [--kind main\|aux] [--tier standard\|strict]` | 登记评审点，或升档、重开 |
+| `open <point> --stage design\|impl\|aggregate [--kind main\|aux] [--tier standard\|strict --by user]` | 登记评审点，或改档、重开 |
 | `start <point> [--full --reason …] [--limit <分钟>] [--docs <path>...]` | 开新一轮 |
 | `result <point> --blocking N --rejected R --induced I --pending P [--behavior M]` | 记录本轮结果 |
 | `timeout <point>` | 这一轮到时限没有报告，记为超时 |
 | `grant <point> --reason …` | 用户批准的额外一轮 |
 | `check <point> --outcome continue\|class-fix\|reorder\|escalate --reason …` | 严格档收口检查 |
 | `close <point> --outcome passed\|residual\|split [--by user] --reason …` | 关闭评审点 |
-| `tier <fast\|standard\|strict> --reason … [--by user]` | 写档位，降档要 `--by user` |
+| `tier <fast\|standard\|strict> --reason … [--by user]` | 写档位，改档要 `--by user` |
 | `status [<point>]` | 各评审点的轮次和各轮数字 |
 
 不给 `--task <task-dir>` 时作用于本会话的主任务。

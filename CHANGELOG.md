@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **改档只由用户决定。** 实际使用里，主 agent 会把"要不要升档"列成一条等用户决定的问题、把升档写成推荐答案，用户没有及时回答时就自己升了档。原来的规则是"主 agent 提议升档，用户确认后写入"，只有降档归用户（`docs/design/execute-task-tiers-design.md` §14）。
+  - **规则**（`SKILL.md` `## 档位`，原来的"升降档"一条改写，没有另加规则）：档位定下之后，升档和降档都只由用户决定，整个任务和单个评审点相同。主 agent 可以建议升档，但不把它列为要用户回答的问题，不等回答，按当前档位继续。定第一档不算改档，不变。
+  - **`review-round.sh`**：`tier` 在已有 `- Tier:` 时改成另一个档位、`open <point> --tier` 让评审点的生效档位改变（新登记时比任务档位更严、已打开的评审点改档、重开时换档）时，升降都要求 `--by user`，否则 exit 3、什么都不写；原来只有降档要求。拒绝的输出给出带 `--by user` 的命令，并写明用户没有要求时按当前档位继续。快速档设计评审点（上限 0）被拒时的提示不再让主 agent "先向用户提议升档"。`--by user` 是不是用户说的，脚本和以前一样分不清。
+  - **对进行中任务的影响**：主 agent 不带 `--by user` 升档的调用（`tier <更严的档>`、`open <point> --tier strict`）从现在起被拒绝；已经写入的档位不受影响。
+  - 同步改了 `prompts/main-agent.md` 开局第 3 步、`references/review-closure.md` 的命令表、`templates/change-note.md` 的注释、`hooks/README.md`。没有调高任何体积上限（`SKILL.md` 12,281 不变）。
+  - 测试：`test-review-round.sh` B / E / J 三节，变异 T1–T9。
+
 ## [0.35.0] — 2026-11-29
 
 - **独立小 PR 快速交付（issue #32–#36）。** 依据是一个会话里的三段对照（`docs/design/execute-task-tiers-design.md` §13.1）：四块改动并进一个 114 个文件的 PR 时，第 1 轮评审 54 分钟、第 2 轮 69 分钟没有报告；用户定了四条做法、同一批后续改动拆成每件一个分支之后，11 轮评审里 10 轮在 9–27 分钟内交回，10 个评审点第 1 轮都没有 blocking。没交报告的评审者都没有卡死，只是一直在读代码、做实验，从没开始写。

@@ -14,11 +14,11 @@
 #
 # Usage:
 #   review-round.sh open <point> --stage design|impl|aggregate [--kind main|aux]
-#                   [--tier standard|strict [--by user]]
+#                   [--tier standard|strict --by user]
 #             --tier gives this point a stricter tier than the task's; on an
-#             open point it re-tiers it (up only; back down needs --by user).
-#             Opening a closed point starts a new set of records and keeps
-#             the point's own tier (lowering it needs --by user).
+#             open point it re-tiers it. Opening a closed point starts a new
+#             set of records and keeps the point's own tier. A tier other
+#             than the one the point has is the user's decision: --by user.
 #   review-round.sh start <point> [--full --reason <text>] [--limit <minutes>]
 #                   [--docs <path>...]
 #             prints `round=<n> mode=full|incremental cross-harness=yes|no`
@@ -82,7 +82,8 @@
 #             residual / split: the user's choice when the point is handed
 #             over, --by user.
 #   review-round.sh tier fast|standard|strict --reason <text> [--by user|agent]
-#             a downgrade needs --by user.
+#             changing a tier that is already set, up or down, needs
+#             --by user.
 #   review-round.sh status [<point>]
 #             per point: one summary line, then one line per round
 #             (blocking / rejected / induced / pending / delta); ends with

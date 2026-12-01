@@ -478,9 +478,10 @@ def decide(st, task_tier, point, with_trend=True):
     if cap is not None and n > cap and n not in pt["grants"]:
         if cap == 0:
             return "needs-grant", (
-                "快速档不派设计评审（评审点 %s 的上限是 0 轮）。确实需要设计评审时，先向用户提议升档"
-                "（用户确认后 `%s open %s --tier standard` 只升这个评审点，或 `%s tier standard --reason <理由>` 升整个任务），"
-                "或者经用户批准后运行 `%s grant %s --reason <用户批准的原话要点>` 再 start。"
+                "快速档不派设计评审（评审点 %s 的上限是 0 轮），按快速档继续；升档可以向用户建议，不列为要用户回答的问题。"
+                "用户要求设计评审时：`%s open %s --tier standard --by user` 只升这个评审点，"
+                "`%s tier standard --by user --reason <用户的原话要点>` 升整个任务，"
+                "或 `%s grant %s --reason <用户的原话要点>` 之后再 start。"
                 % (point, cli(), point, cli(), cli(), point))
         prev = pt["rounds"].get(last) or {}
         return "needs-grant", ask_user(point, pt, (
@@ -919,9 +920,18 @@ def describe(st, task_tier, point):
                cross_harness(tier, pt["stage"], mode, n), code))
 
 
+NO_RETIER = "用户没有要求时按当前档位继续：升档可以向用户建议，不列为要用户回答的问题，也不自行升档。"
+
+
+def retier_refusal(point, cur, want, stage=""):
+    # §14: a tier changes on the user's word only, up as well as down.
+    return ("评审点 %s 改档（%s → %s）只能由用户决定。用户明确要求后再运行 `%s open %s %s--tier %s --by user`。%s"
+            % (point, cur, want, cli(), point, stage, want, NO_RETIER))
+
+
 def cmd_open(path, args):
     if not args:
-        die("usage: review-round.sh open <point> --stage design|impl|aggregate [--kind main|aux] [--tier standard|strict [--by user]]")
+        die("usage: review-round.sh open <point> --stage design|impl|aggregate [--kind main|aux] [--tier standard|strict --by user]")
     point = valid_point(args[0])
     o = opts_of(args[1:], ("--stage", "--kind", "--tier", "--by"))
     by = by_of(o)
@@ -942,17 +952,20 @@ def cmd_open(path, args):
             if not stage:
                 die("--stage design|impl|aggregate is required to open %s" % point)
             kind = o.get("kind") or (pt["kind"] if pt else "main")
-            if pt is not None:
-                # Reopening keeps the point's own tier (§10.8-6); lowering it
-                # here is a downgrade like any other.
+            if pt is None:
+                if own and by != "user":
+                    raise Refused(retier_refusal(point, task_tier, own,
+                                                 "--stage %s %s" % (stage, "--kind aux " if kind == "aux" else ""))
+                                  + "不写 --tier 就按任务的档位登记。")
+            else:
+                # Reopening keeps the point's own tier (§10.8-6); changing it
+                # here is the user's decision like any other tier change (§14).
                 if not want:
                     own = point_tier(pt)
                 was, will = effective(task_tier, pt), max([t for t in (task_tier, own) if t] or [None],
                                                           key=lambda t: RANK.get(t, -1))
-                if was and will and RANK[will] < RANK[was] and by != "user":
-                    raise Refused("重开评审点 %s 会把它的档位从 %s 降到 %s，降档只能由用户决定。用户明确同意后再运行 "
-                                  "`%s open %s --tier %s --by user`；不想降档就不写 --tier（重开时保留原档位）。"
-                                  % (point, was, will, cli(), point, will))
+                if was and will and will != was and by != "user":
+                    raise Refused(retier_refusal(point, was, will) + "不写 --tier 重开时保留原档位。")
             new = append_rows(text, [review_line(point, stage, kind, 0, now(), tier=own)])
             verify(new, lambda s: point in s["points"] and s["points"][point]["closed"] is None)
             return new, (read_state(new), task_tier, [])
@@ -963,9 +976,8 @@ def cmd_open(path, args):
         cur = effective(task_tier, pt)
         if want == cur:
             return None, (st, task_tier, ["note: 评审点 %s 的档位已是 %s" % (point, cur)])
-        if RANK[want] < RANK[cur] and by != "user":
-            raise Refused("评审点 %s 降档（%s → %s）只能由用户决定。用户明确同意后再运行 `%s open %s --tier %s --by user`。"
-                          % (point, cur, want, cli(), point, want))
+        if by != "user":
+            raise Refused(retier_refusal(point, cur, want))
         last = latest(pt)
         new = replace_line(text, pt["index"][last], rewrite(pt, last, tier=own))
         verify(new, lambda s: effective(task_tier, s["points"][point]) == want)
@@ -1271,10 +1283,11 @@ def cmd_tier(path, args):
         old, idx = read_tier(text)
         if old == new_tier:
             return None, "Tier unchanged: " + new_tier
-        if old is not None and RANK[new_tier] < RANK[old] and by != "user":
+        if old is not None and by != "user":
+            # §14: once set, the tier changes on the user's word only.
             raise Refused(
-                "降档（%s → %s）只能由用户决定。用户明确同意后再运行 `%s tier %s --by user --reason <用户的原话要点>`。"
-                % (old, new_tier, cli(), new_tier))
+                "改档（%s → %s）只能由用户决定。用户明确要求后再运行 `%s tier %s --by user --reason <用户的原话要点>`。%s"
+                % (old, new_tier, cli(), new_tier, NO_RETIER))
         line = "- Tier: " + new_tier
         if idx is not None:
             new = replace_line(text, idx, line)

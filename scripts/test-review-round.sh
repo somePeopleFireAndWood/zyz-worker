@@ -30,8 +30,10 @@
 # WHAT THIS SUITE DOES NOT PROVE:
 #  * That the host delivers the PreToolUse deny for an Agent dispatch to the
 #    model (platform behaviour, the same contract L5 already relies on).
-#  * That the main agent asks the user before `grant` or `tier --by user` —
-#    the script cannot tell who decided; the prompts own that rule.
+#  * That the user asked for it before `grant`, `tier --by user` or
+#    `open --tier … --by user` — the script cannot tell who decided; the
+#    prompts own that rule. The same for the prompts' "an upgrade is
+#    suggested, not asked": the script only refuses the write (§14).
 #  * That a dispatch outside the review-agent type (a general-purpose agent
 #    asked to "review") is a review — the gate only sees the subagent type.
 #  * That a later round reaches a fresh reviewer: re-using a resident reviewer
@@ -225,6 +227,19 @@
 # The cross-review.sh mutants (M17–M19, M27, M28) are recorded in
 # test-cross-review.sh.
 #
+# Mutation record for §14 (2026-11-30, a tier changes on the user's word only;
+# same method, each turns a check red). M7 and M36 re-run on the new code:
+#  T1  cmd_tier(): an upgrade needs no --by user (the rule before §14)
+#  T2  cmd_tier(): the first tier needs --by user too
+#  T3  cmd_open(): a new point with a stricter tier needs no --by user
+#  T4  cmd_open(): --tier equal to the task tier refused on a new point
+#  T5  cmd_open(): raising an open point needs no --by user
+#  T6  cmd_open(): raising on reopen needs no --by user
+#  T7  retier_refusal(): the command leaves out the stage / kind
+#  T8  NO_RETIER: the refusal no longer says an upgrade is not a question
+#  T9  decide(): the cap-0 refusal offers the upgrade without --by user
+#  T10 cmd_open(): lowering an open point needs no --by user
+#
 # Usage:  bash scripts/test-review-round.sh   (exit 0 iff every check passed)
 
 set -u
@@ -374,6 +389,9 @@ cap_case() { # <tier> <stage> <cap>
     has "$out" "grant $p --reason" "B $tier/$stage: refusal names the grant command"
     if [ "$cap" -eq 0 ]; then
         has "$out" "快速档不派设计评审" "B $tier/$stage: cap 0 explains the fast tier has no design review"
+        has "$out" "按快速档继续" "B $tier/$stage: ... and to carry on in the fast tier (§14)"
+        has "$out" "open $p --tier standard --by user" "B $tier/$stage: ... raising the point is the user's: --by user"
+        has "$out" "tier standard --by user --reason" "B $tier/$stage: ... and so is raising the task"
     else
         has "$out" "请用户三选一" "B $tier/$stage: refusal hands the user the three options (§11.3-8, §11.8)"
         has "$out" "或者修复方案已经明确时建议这一项" "B $tier/$stage: ... another round is recommended when the fix is known"
@@ -491,7 +509,7 @@ has "$(rr status d)" "next=3 mode=incremental cross-harness=no" "C status agrees
 rr result a --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
 has "$(rr status a)" "next=4 mode=incremental cross-harness=no" "C status agrees for aggregate"
 # ... a single point raised to strict on that standard task
-rr open ds --stage design --tier strict >/dev/null; rr open is --stage impl --tier strict >/dev/null
+rr open ds --stage design --tier strict --by user >/dev/null; rr open is --stage impl --tier strict --by user >/dev/null
 [ "$(startline ds)" = "round=1 mode=full cross-harness=yes" ] && pass "C standard task, design point raised to strict: r1 cross-harness" || fail "C raised design r1"
 [ "$(startline ds)" = "round=2 mode=incremental cross-harness=yes" ] && pass "C ... r2 too (design: every round)" || fail "C raised design r2"
 has "$(rr status ds)" "tier=strict round=2" "C ... status shows the point's effective tier"
@@ -567,8 +585,18 @@ awk '/^- Current Phase:/{getline n; print n; exit}' "$T/status.md" | grep -qx --
 grep -q -- '-\{0,1\} - -> standard; by=agent; reason=首次定档$' "$T/log/tier.md" && pass "E log/tier.md entry" || fail "E log entry" "$(cat "$T/log/tier.md" 2>/dev/null)"
 rr tier standard --reason same >/dev/null
 [ "$(grep -c ' -> ' "$T/log/tier.md")" -eq 1 ] && pass "E same tier: no change, no log entry" || fail "E same tier logged"
-rr tier strict --reason "涉及鉴权" >/dev/null; rc_is "$?" 0 "E the agent may upgrade"
+# §14: once set, the tier changes on the user's word only — up as well as down.
+before="$(sha "$T/status.md")"
+out="$(rr tier strict --reason "涉及鉴权")"; rc=$?
+rc_is "$rc" 3 "E upgrade without --by user refused (exit 3)"
+has "$out" "tier strict --by user" "E refusal names the --by user command"
+has "$out" "不列为要用户回答的问题" "E ... and says an upgrade is suggested, not asked"
+[ "$before" = "$(sha "$T/status.md")" ] && [ "$(grep -c ' -> ' "$T/log/tier.md")" -eq 1 ] \
+    && pass "E refused upgrade writes nothing" || fail "E refused upgrade wrote"
+rr tier strict --by agent --reason "涉及鉴权" >/dev/null; rc_is "$?" 3 "E ... --by agent is refused the same way"
+rr tier strict --by user --reason "用户：这个按严格来" >/dev/null; rc_is "$?" 0 "E upgrade with --by user"
 grep -qx -- '- Tier: strict' "$T/status.md" && pass "E Tier replaced in place" || fail "E Tier replaced"
+grep -q 'standard -> strict; by=user; reason=用户：这个按严格来$' "$T/log/tier.md" && pass "E upgrade logged with by=user" || fail "E upgrade log"
 before="$(sha "$T/status.md")"
 out="$(rr tier fast --reason "想快点")"; rc=$?
 rc_is "$rc" 3 "E downgrade without --by user refused (exit 3)"
@@ -657,7 +685,7 @@ rr open other --stage impl >/dev/null 2>&1; rc_is "$?" 2 "G two '## 评审收口
 # CRLF stays CRLF.
 mk_status "$T" "- Tier: standard"
 python3 -c 'import sys;p=sys.argv[1];s=open(p,newline="").read();open(p,"w",newline="").write(s.replace("\n","\r\n"))' "$T/status.md"
-rr open impl-main --stage impl >/dev/null && rr start impl-main >/dev/null && rr tier strict --reason up >/dev/null
+rr open impl-main --stage impl >/dev/null && rr start impl-main >/dev/null && rr tier strict --by user --reason up >/dev/null
 python3 - "$T/status.md" <<'PY' && pass "G CRLF newline style preserved" || fail "G CRLF"
 import sys
 raw = open(sys.argv[1], "rb").read()
@@ -902,7 +930,15 @@ rc="$(run_rounds impl-main 2)"; rc_is "$rc" 0 "J reopened point gets its own cap
 rr start impl-main >/dev/null 2>&1; rc_is "$?" 3 "J ... and is capped again at 3"
 # per-point tiers
 mk_status "$T" "- Tier: standard"
-rr open design-replay --stage design --kind aux --tier strict >/dev/null; rc_is "$?" 0 "J open --tier strict on a standard task"
+before="$(sha "$T/status.md")"
+out="$(rr open design-replay --stage design --kind aux --tier strict)"; rc=$?
+rc_is "$rc" 3 "J open --tier strict without --by user -> exit 3 (§14)"
+has "$out" "open design-replay --stage design --kind aux --tier strict --by user" "J ... names the command, stage and kind included"
+[ "$before" = "$(sha "$T/status.md")" ] && pass "J ... writes nothing" || fail "J refused open wrote"
+rr open design-replay --stage design --kind aux --tier standard >/dev/null; rc_is "$?" 0 "J --tier equal to the task tier is no change: no --by user"
+lacks "$(grep '^- Review: point=design-replay;' "$T/status.md")" "tier=" "J ... and writes no tier= field"
+mk_status "$T" "- Tier: standard"
+rr open design-replay --stage design --kind aux --tier strict --by user >/dev/null; rc_is "$?" 0 "J open --tier strict --by user on a standard task"
 grep -q '^- Review: point=design-replay; stage=design; kind=aux; tier=strict; round=0;' "$T/status.md" && pass "J tier= field on the point's row" || fail "J tier field"
 rc="$(run_rounds design-replay 3)"; out="$(rr start design-replay 2>&1)"; rc="$rc$?"
 rc_is "$rc" 03 "J strict point: round 4 needs a convergence check"
@@ -922,7 +958,13 @@ has "$(rr status design-replay)" "tier=strict" "J status shows the point's effec
 rr open d2 --stage design --tier fast >/dev/null 2>&1; rc_is "$?" 2 "J --tier below the task tier -> exit 2"
 rr open i2 --stage impl >/dev/null; run_rounds i2 3 >/dev/null
 rr start i2 >/dev/null 2>&1; rc_is "$?" 3 "J standard point capped at 3"
-rr open i2 --tier strict >/dev/null; rc_is "$?" 0 "J re-tier an open point upward"
+before="$(sha "$T/status.md")"
+out="$(rr open i2 --tier strict)"; rc=$?
+rc_is "$rc" 3 "J raising an open point's tier without --by user -> exit 3 (§14)"
+has "$out" "open i2 --tier strict --by user" "J ... names the --by user command"
+has "$out" "不列为要用户回答的问题" "J ... and says an upgrade is suggested, not asked"
+[ "$before" = "$(sha "$T/status.md")" ] && pass "J ... writes nothing" || fail "J raising wrote"
+rr open i2 --tier strict --by user >/dev/null; rc_is "$?" 0 "J re-tier an open point upward with --by user"
 rr start i2 >/dev/null 2>&1; rc_is "$?" 3 "J ... now strict: round 4 waits for a check, not a grant"
 has "$(rr status i2)" "gate=needs-check" "J ... status agrees"
 before="$(sha "$T/status.md")"
@@ -931,10 +973,10 @@ rr open i2 --tier standard >/dev/null; rc_is "$?" 3 "J lowering a point's tier w
 rr open i2 --tier standard --by user >/dev/null; rc_is "$?" 0 "J back to the task tier with --by user"
 has "$(rr status i2)" "tier=standard" "J ... the override is gone"
 rr open i2 --stage design >/dev/null 2>&1; rc_is "$?" 2 "J re-open with another stage -> exit 2"
-# F1 (§10.8-6): reopening a closed point keeps its own tier; lowering it on
-# reopen is a downgrade and needs --by user.
+# F1 (§10.8-6): reopening a closed point keeps its own tier; another tier on
+# reopen, lower or higher, is a tier change and needs --by user (§14).
 close_passed() { rr start "$1" >/dev/null; rr result "$1" --blocking 0 --rejected 0 >/dev/null; rr close "$1" --outcome passed --reason ok >/dev/null; }
-rr open up --stage impl --tier strict >/dev/null
+rr open up --stage impl --tier strict --by user >/dev/null
 close_passed up
 rr open up >/dev/null; rc_is "$?" 0 "J reopen a strict point without --tier"
 has "$(rr status up)" "tier=strict" "J ... keeps its strict tier"
@@ -951,11 +993,15 @@ has "$out" "--by user" "J ... and names --by user"
 rr open up --tier standard --by user >/dev/null; rc_is "$?" 0 "J reopen lower with --by user"
 has "$(rr status up)" "tier=standard" "J ... the point is back on the task tier"
 close_passed up
-rr open up --tier strict >/dev/null; rc_is "$?" 0 "J reopen with a higher --tier needs no --by user"
+before="$(sha "$T/status.md")"
+rr open up --tier strict >/dev/null; rc_is "$?" 3 "J reopen with a higher --tier without --by user -> exit 3 (§14)"
+[ "$before" = "$(sha "$T/status.md")" ] && pass "J ... writes nothing" || fail "J raising reopen wrote"
+rr open up --tier strict --by user >/dev/null; rc_is "$?" 0 "J reopen higher with --by user"
+has "$(rr status up)" "tier=strict" "J ... the point is strict again"
 mk_status "$T" "- Tier: fast"
-rr open dz --stage design --tier standard >/dev/null
+rr open dz --stage design --tier standard --by user >/dev/null
 [ "$(rr start dz | head -1)" = "round=1 mode=full cross-harness=no" ] && pass "J fast task, standard design point: allowed, without cross-harness (§12.12-1)" || fail "J fast task standard point"
-rr open dy --stage design --tier strict >/dev/null
+rr open dy --stage design --tier strict --by user >/dev/null
 [ "$(rr start dy | head -1)" = "round=1 mode=full cross-harness=yes" ] && pass "J fast task, design point raised to strict: cross-harness" || fail "J fast task strict point"
 mk_status "$T" ""
 rr open dz --stage design --tier strict >/dev/null 2>&1; rc_is "$?" 2 "J --tier on a task without a Tier -> exit 2"
@@ -1055,9 +1101,9 @@ has "$out" "已用满上限 2 轮" "L1 ... refused as the cap"
 lacks "$out" "没有收敛" "L1 ... not as the early stop"
 two_rounds "" dm design 5 0 5 0
 rr start dm >/dev/null 2>&1; rc_is "$?" 0 "L1 a task without a Tier: no early stop"
-two_rounds "- Tier: fast" dz design 5 0 5 0 --tier standard
+two_rounds "- Tier: fast" dz design 5 0 5 0 --tier standard --by user
 rr start dz >/dev/null 2>&1; rc_is "$?" 3 "L1 a standard point on a fast task: early stop by the point's tier"
-two_rounds "- Tier: standard" ds design 5 0 5 0 --tier strict
+two_rounds "- Tier: standard" ds design 5 0 5 0 --tier strict --by user
 rr start ds >/dev/null 2>&1; rc_is "$?" 0 "L1 a strict point on a standard task: no early stop"
 # The escalate refusal carries the same trend and choices (§11.3-8).
 mk_status "$T" "- Tier: strict"
