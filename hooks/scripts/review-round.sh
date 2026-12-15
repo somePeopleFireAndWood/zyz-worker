@@ -82,8 +82,8 @@
 #             residual / split: the user's choice when the point is handed
 #             over, --by user.
 #   review-round.sh tier fast|standard|strict --reason <text> [--by user|agent]
-#             changing a tier that is already set, up or down, needs
-#             --by user.
+#             choosing strict initially or changing an existing tier in
+#             either direction needs --by user.
 #   review-round.sh status [<point>]
 #             per point: one summary line, then one line per round
 #             (blocking / rejected / induced / pending / delta); ends with

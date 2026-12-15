@@ -1283,6 +1283,10 @@ def cmd_tier(path, args):
         old, idx = read_tier(text)
         if old == new_tier:
             return None, "Tier unchanged: " + new_tier
+        if old is None and new_tier == "strict" and by != "user":
+            raise Refused(
+                "严格档只能由用户选择。主 agent 默认标准档，也可选快速档。"
+                "仅当用户明确指定严格档时运行 `%s tier strict --by user --reason <用户的原话要点>`。" % cli())
         if old is not None and by != "user":
             # §14: once set, the tier changes on the user's word only.
             raise Refused(

@@ -1163,7 +1163,7 @@ p_rule "every round dispatches a fresh review-agent" "$S" E '新派发.*SendMess
 p_rule "a round that runs out of time is recorded, not waited for" "$RC" F 'timeout <point>'
 p_rule "a gap outside the change is listed for the user, not graded" "$RC" F '改动之外的缺口'
 # -- the commands that drive the ledger (literals review-round.sh / the gate read)
-p_rule "the tier is the status file's Tier row" "$S" F '- Tier:'
+p_rule "Tier row: agent chooses fast or standard, default standard" "$S" F '只能选快速档或标准档，默认标准档' F '- Tier:'
 p_rule "the tier is written through the script" "$M" F 'review-round.sh tier '
 p_rule "a review dispatch carries the marker and the Tier line" "$M" F 'review-point=<id> round=<n> mode=<full|incremental>' F 'Tier: <fast|standard|strict>'
 p_rule "a round's result records rejected, induced and pending" "$M" E 'review-round\.sh result .*--rejected.*--induced.*--pending'

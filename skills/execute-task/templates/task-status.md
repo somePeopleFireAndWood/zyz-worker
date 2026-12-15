@@ -10,7 +10,7 @@
 - Current Phase:
 - Tier:
 <!-- Current Phase 取值：design / implementation / testing / review / delivery / observing / awaiting-confirmation / done。
-     Tier 取值：fast / standard / strict；之后的变更用 `review-round.sh tier` 写入。留空 = 无档位。 -->
+     用 `review-round.sh tier` 定档和改档。默认 standard，主 agent 也可选 fast；strict 仅用户可选（--by user）。 -->
 - 创建时间:
 
 ## 总目标

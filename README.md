@@ -30,7 +30,7 @@ zyz-worker 的一条核心信条是：**长期任务的状态以文件为单一�
 - clean-tmp Skill 位于 `skills/clean-tmp/SKILL.md`（跨平台安全清理临时目录 + Docker/编译缓存清理面，交互/自动双模式；细节参考资料在 `references/`）
 - self-healing-loop Skill 位于 `skills/self-healing-loop/SKILL.md`（长期定时 agent：session loop + cron watchdog + 哨兵唤醒双层自愈；断链沉睡自愈、进程被杀由 headless 兜底，模板在 `templates/`，唤醒信道分析在 `references/`）
 - Execute Task 主控提示词位于 `skills/execute-task/prompts/main-agent.md`；按需加载的专题细则（评审收口、跨 harness、watchdog、恢复、版本控制、PR 评审、编排模式、设计文档纪律）位于 `skills/execute-task/references/`
-- execute-task 按风险分三档：`/execute-task --fast|--standard|--strict <任务>`（不给参数时主 agent 提议一个档位）。快速档用 `change-note.md` 代替设计文档、不做设计评审；标准档每个评审点最多 3 轮；严格档不设轮次上限但有收口检查。评审轮次由 `hooks/scripts/review-round.sh` 记账、`hooks/scripts/review-gate.sh` 在派发 review-agent 时核对——见下方 *跨 harness 交叉评审* 的「评审收口」与 `docs/design/execute-task-tiers-design.md`
+- execute-task 分三档：`/execute-task [--fast|--standard|--strict] <任务>`。默认标准档，主 agent 也可选快速档；严格档只能由用户用 `--strict` 或自然语言明确指定。快速档用 `change-note.md` 代替设计文档、不做设计评审；标准档每个评审点最多 3 轮；严格档不设轮次上限但有收口检查。评审轮次由 `hooks/scripts/review-round.sh` 记账、`hooks/scripts/review-gate.sh` 在派发 review-agent 时核对——见下方 *跨 harness 交叉评审* 的「评审收口」与 `docs/design/execute-task-tiers-design.md`
 - Orchestration 主控提示词位于 `skills/orchestration-scheduling-task/prompts/main-agent.md`
 - Orchestration bash helpers 位于 `scripts/orch-*.sh`（其中 `orch-reuse-worker.sh` 用于「复用已完成任务的 tmux/worktree 创建新任务」——见下方 *容器复用*）
 - 跨 harness 交叉评审脚本位于 `scripts/cross-review.sh`（execute-task 严格档的评审点在 review-agent 之外，再为本机装着的其它 agent 产品各起一个只读评审会话；快速档和标准档默认不跑——见下方 *跨 harness 交叉评审*）

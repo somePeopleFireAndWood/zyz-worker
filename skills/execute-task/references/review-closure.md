@@ -83,7 +83,7 @@
 | `grant <point> --reason …` | 用户批准的额外一轮 |
 | `check <point> --outcome continue\|class-fix\|reorder\|escalate --reason …` | 严格档收口检查 |
 | `close <point> --outcome passed\|residual\|split [--by user] --reason …` | 关闭评审点 |
-| `tier <fast\|standard\|strict> --reason … [--by user]` | 写档位，改档要 `--by user` |
+| `tier <fast\|standard\|strict> --reason … [--by user]` | 写档位，首次选 `strict` 或改档要 `--by user` |
 | `status [<point>]` | 各评审点的轮次和各轮数字 |
 
 不给 `--task <task-dir>` 时作用于本会话的主任务。

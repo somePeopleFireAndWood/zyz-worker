@@ -575,6 +575,21 @@ lacks "$out" "INVALID" "D ... nor reported as invalid"
 # ---------------------------------------------------------------------------
 # E — tier
 # ---------------------------------------------------------------------------
+# §16: strict is user-only even on the first write to a fresh template.
+mk_status "$T" "- Tier:"
+before="$(sha "$T/status.md")"
+out="$(rr tier strict --reason "涉及鉴权")"; rc=$?
+rc_is "$rc" 3 "E initial strict without --by user refused"
+has "$out" "默认标准档" "E initial refusal gives the default"
+has "$out" "tier strict --by user" "E initial refusal names the user command"
+rr tier strict --by agent --reason "涉及鉴权" >/dev/null; rc_is "$?" 3 "E initial strict by agent refused"
+[ "$before" = "$(sha "$T/status.md")" ] && [ ! -e "$T/log/tier.md" ] \
+    && pass "E refused initial strict writes nothing" || fail "E refused initial strict wrote"
+rr tier strict --by user --reason "用户指定严格档" >/dev/null; rc_is "$?" 0 "E user may start strict"
+grep -qx -- '- Tier: strict' "$T/status.md" && grep -q -- ' - -> strict; by=user;' "$T/log/tier.md" \
+    && pass "E initial strict recorded as user choice" || fail "E initial strict status or log"
+mk_status "$T" ""
+rr tier fast --by agent --reason "可回滚的小改动" >/dev/null; rc_is "$?" 0 "E agent may start fast"
 mk_status "$T" ""
 out="$(rr tier standard --reason "首次定档")"; rc=$?
 rc_is "$rc" 0 "E set the first tier"
