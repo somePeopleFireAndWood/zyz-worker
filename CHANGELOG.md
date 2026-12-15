@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.3] — 2026-12-15
+
+- **新任务默认标准档，严格档只能由用户选择。** `/execute-task` 和编排模式的 worker 自行定档时只能选标准档或快速档，即使涉及鉴权、资金或数据迁移也不自动选严格档。用户可以用 `--strict` 或自然语言指定严格档。
+  - `review-round.sh tier strict` 首次写入也必须带 `--by user`，否则以 exit 3 拒绝，不写状态或日志。已有任务和评审点的改档规则不变，旧任务恢复行为不变。
+
 ## [0.35.2] — 2026-12-08
 
 - **报告 PR 可以合并之前先确认不落后于基线。** 实际使用里，主 agent 在 CI 和评审都通过之后报告"PR 已收敛、可以合并"，而分支落后于基线分支（out of date），用户要自己把基线合进去或 rebase 之后才能合。原来的祖先检查只挂在"合并前"，合并只在用户明确指示时做，主 agent 报告时不经过它；基线进了新提交时也只有有冲突的分支才合进基线（`docs/design/execute-task-tiers-design.md` §15）。
