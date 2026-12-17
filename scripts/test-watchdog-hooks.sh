@@ -912,9 +912,9 @@ fi
 conv_lacks() { # <file> <fixed-string> <label>
     if grep -qF -- "$2" "$1" 2>/dev/null; then fail "T6 $1 $3 (convergence reverse guard)" "still present: $2"; else pass "T6 $1 $3 (convergence reverse guard)"; fi
 }
-# Standard-tier design review is capped at 3 rounds (§11.3-6); the old cap of 2
-# must not come back in any of its three spellings.
+# §17: no round cap, no handover just because of a round count.
 for f in "$S" "$RC" README.md docs/architecture.md; do
+    conv_lacks "$f" '每个评审点最多 3 轮' "no longer caps standard review at 3 rounds"
     conv_lacks "$f" '每个评审点最多 2 轮' "no longer caps standard design review at 2 rounds"
     conv_lacks "$f" '| standard | 2 | 3 | 3 |' "no longer caps standard design review at 2 rounds"
     conv_lacks "$f" '标准档 design 2 /' "no longer caps standard design review at 2 rounds"
@@ -1157,7 +1157,7 @@ p_rule "the grade is re-checked before a mechanism is added" "$RC" F '重新核�
 p_rule "a blocking fix adds nothing new when fixing in place will do" "$RC" F '优先不做加法'
 p_rule "a question for the user is asked in the round it is adjudicated" "$RC" F '当轮就问'
 p_rule "what depends on the answer keeps its text until the user answers" "$RC" F '保持原文'
-p_rule "standard tier stops early when round 2 does not converge" "$RC" E '不为零.*不少于第 1 轮'
+p_rule "uncapped reviews stay on goal and tier" "$RC" F '不设轮次上限' F '总目标' F '原档增量复审'
 p_rule "a stopped point goes to the user with three options" "$RC" F 'grant <point>' F '--outcome residual --by user' F '--outcome split --by user'
 p_rule "every round dispatches a fresh review-agent" "$S" E '新派发.*SendMessage'
 p_rule "a round that runs out of time is recorded, not waited for" "$RC" F 'timeout <point>'

@@ -66,6 +66,7 @@ from expect_state import (_Lock, apply_rows, one_line, parse_expect, read_text, 
 HEADING = "## 评审收口"
 POINT_RE = r"[a-z0-9][a-z0-9-]{0,63}"
 EPOCH_RE = r"[1-9][0-9]{0,9}"
+ROUND_RE = r"[1-9][0-9]*"
 COUNT_RE = r"0|[1-9][0-9]{0,3}"
 TIERS = ("fast", "standard", "strict")
 RANK = {"fast": 0, "standard": 1, "strict": 2}
@@ -73,18 +74,11 @@ STAGES = ("design", "impl", "aggregate")
 KINDS = ("main", "aux")
 OUTCOMES = ("continue", "class-fix", "reorder", "escalate")
 CLOSES = ("passed", "residual", "split")
-# Total rounds per review point, first round included. None = no cap.
-CAPS = {
-    "fast": {"design": 0, "impl": 2, "aggregate": 1},
-    "standard": {"design": 3, "impl": 3, "aggregate": 3},
-    "strict": {"design": None, "impl": None, "aggregate": None},
-}
+SELF_REVIEW_INTERVAL = 3  # Advisory only, fast and standard (§17).
 # Minutes one round may take before the watchdog wakes the main agent (§13.4).
 # No entry = no limit (strict, and tasks without a tier).
 BUDGET_MIN = {"fast": 60, "standard": 180}
 BUDGET_RE = r"[1-9][0-9]{0,2}"
-# §11.3-7: a standard point whose round 2 did not shrink stops before round 3.
-EARLY_STOP_TIER, EARLY_STOP_ROUND = "standard", 3
 DELTA_RE = re.compile(r"\+(0|[1-9][0-9]{0,8})/-(0|[1-9][0-9]{0,8})")
 # The design documents of the task: the metadata line of status.md.
 DOCS_RE = re.compile(r"^- (?:设计文档|Design Document)\s*[:：](.*)$")
@@ -184,7 +178,7 @@ def parse_row(kind, body):
         row["stage"] = need(f, "stage", "|".join(STAGES), "/".join(STAGES))
         row["kind"] = need(f, "kind", "|".join(KINDS), "/".join(KINDS))
         row["tier"] = need(f, "tier", "|".join(TIERS), "/".join(TIERS)) if "tier" in f else None
-        row["round"] = int(need(f, "round", r"0|[1-9][0-9]{0,3}", "a round number"))
+        row["round"] = int(need(f, "round", "0|" + ROUND_RE, "a round number"))
         row["started"] = int(need(f, "started", EPOCH_RE, "an epoch"))
         b, m = f["blocking"], f["behavior"]
         row["blocking"] = None if b == "-" else int(need(f, "blocking", COUNT_RE, "a count or -"))
@@ -212,8 +206,8 @@ def parse_row(kind, body):
         row["forced"] = "mode" in f
         row["reason"] = f.get("reason")
     else:
-        row["round"] = int(need(f, "round", r"0|[1-9][0-9]{0,3}" if kind == "Review-Close"
-                                else r"[1-9][0-9]{0,3}", "a round number"))
+        row["round"] = int(need(f, "round", "0|" + ROUND_RE if kind == "Review-Close"
+                                else ROUND_RE, "a round number"))
         row["at"] = int(need(f, "at", EPOCH_RE, "an epoch"))
         if kind == "Review-Check":
             row["outcome"] = need(f, "outcome", "|".join(OUTCOMES), "/".join(OUTCOMES))
@@ -319,10 +313,6 @@ def effective(task_tier, pt):
 
 # ------------------------------------------------------------------ rules ---
 
-def cap_of(tier, stage):
-    return None if tier is None else CAPS[tier][stage]
-
-
 def round_mode(n, forced):
     return "full" if n == 1 or forced else "incremental"
 
@@ -384,12 +374,6 @@ def delta_text(d):
     return "-" if d is None else "+%d/-%d" % d
 
 
-def reported(row):
-    """What the reviewer reported as blocking in a round: accepted + rejected
-    (§11.3-7)."""
-    return (row.get("blocking") or 0) + (row.get("rejected") or 0)
-
-
 def trend(pt):
     """One line per started round: `r<n> blocking=… rejected=… induced=…
     pending=… delta=…`."""
@@ -434,7 +418,7 @@ def ask_user(point, pt, head, with_trend=True):
 def decide(st, task_tier, point, with_trend=True):
     """Whether round latest+1 of <point> may start: (code, message).
     code: ok | closed | needs-result | timed-out | needs-grant |
-    not-converging | needs-check | escalated."""
+    needs-check | escalated."""
     pt = st["points"][point]
     last = latest(pt) or 0
     n = last + 1
@@ -471,34 +455,14 @@ def decide(st, task_tier, point, with_trend=True):
             "评审点 %s 第 %d 轮之后的收口检查结论是 escalate：先把情况交给用户决定，第 %d 轮没有用户授权。"
             "不要自行继续，也不要悄悄关闭。" % (point, last, n)), with_trend)
     tier = effective(task_tier, pt)
-    if tier is None:
-        return "ok", ""
-    stage = pt["stage"]
-    cap = cap_of(tier, stage)
-    if cap is not None and n > cap and n not in pt["grants"]:
-        if cap == 0:
-            return "needs-grant", (
-                "快速档不派设计评审（评审点 %s 的上限是 0 轮），按快速档继续；升档可以向用户建议，不列为要用户回答的问题。"
-                "用户要求设计评审时：`%s open %s --tier standard --by user` 只升这个评审点，"
-                "`%s tier standard --by user --reason <用户的原话要点>` 升整个任务，"
-                "或 `%s grant %s --reason <用户的原话要点>` 之后再 start。"
-                % (point, cli(), point, cli(), cli(), point))
-        prev = pt["rounds"].get(last) or {}
-        return "needs-grant", ask_user(point, pt, (
-            "评审点 %s（%s，Tier: %s）已用满上限 %d 轮，第 %d 轮没有用户授权。不要自行继续，也不要悄悄关闭。"
-            "第 %d 轮 blocking=%s，其中改变产品行为的 %s 条；被裁决者拒绝或降级、仍有争议的 %s 条。"
-            % (point, stage, tier, cap, n, last, dash(prev.get("blocking")), dash(prev.get("behavior")),
-               dash(prev.get("rejected")))), with_trend)
-    # §11.3-7: round 2 reported no fewer blockings than round 1 — more rounds
-    # of the same kind will not converge, so the user decides before round 3.
-    # (A round 2 that reported none has converged, whatever round 1 said.)
-    r1, r2 = pt["rounds"].get(1), pt["rounds"].get(2)
-    if tier == EARLY_STOP_TIER and n == EARLY_STOP_ROUND and n not in pt["grants"] and r1 and r2 \
-            and r1["blocking"] is not None and reported(r2) >= max(reported(r1), 1):
-        return "not-converging", ask_user(point, pt, (
-            "评审点 %s（%s，Tier: %s）第 2 轮没有收敛：blocking + rejected 第 1 轮 %d 条、第 2 轮 %d 条（不少于第 1 轮），"
-            "第 3 轮没有用户授权。不要自行继续，也不要悄悄关闭。"
-            % (point, stage, tier, reported(r1), reported(r2))), with_trend)
+    # Fast skips design review. A user may still request a single review.
+    if tier == "fast" and pt["stage"] == "design" and n not in pt["grants"]:
+        return "needs-grant", (
+            "快速档不派设计评审（评审点 %s），按快速档继续；升档可以向用户建议，不列为要用户回答的问题。"
+            "用户要求设计评审时：`%s open %s --tier standard --by user` 只升这个评审点，"
+            "`%s tier standard --by user --reason <用户的原话要点>` 升整个任务，"
+            "或 `%s grant %s --reason <用户的原话要点>` 之后再 start。"
+            % (point, cli(), point, cli(), cli(), point))
     # Only a check made after the group of three just finished counts
     # (§10.8-5): an early check in the window does not cover it.
     if tier == "strict" and n >= 4 and (n - 1) % 3 == 0 \
@@ -903,7 +867,7 @@ def describe(st, task_tier, point):
     last = latest(pt) or 0
     row = pt["rounds"][last]
     tier = effective(task_tier, pt)
-    cap = cap_of(tier, pt["stage"])
+    cap = "0" if tier == "fast" and pt["stage"] == "design" else "none"  # status compatibility
     code, _ = decide(st, task_tier, point)
     hist = "→".join("-" if pt["rounds"][k]["blocking"] is None else str(pt["rounds"][k]["blocking"])
                     for k in sorted(pt["rounds"]) if k >= 1) or "-"
@@ -916,7 +880,7 @@ def describe(st, task_tier, point):
                "-" if row["blocking"] is None else row["blocking"],
                "-" if row["rejected"] is None else row["rejected"],
                "-" if row["behavior"] is None else row["behavior"], hist,
-               "none" if cap is None else cap, closed, n, mode,
+               cap, closed, n, mode,
                cross_harness(tier, pt["stage"], mode, n), code))
 
 
@@ -989,7 +953,7 @@ def cmd_open(path, args):
         print(n)
     pt = st["points"][point]
     if effective(task_tier, pt) == "fast" and pt["stage"] == "design":
-        print("note: 快速档不派设计评审（上限 0 轮）")
+        print("note: 快速档不派设计评审")
 
 
 def cmd_start(path, args):
@@ -1028,8 +992,10 @@ def cmd_start(path, args):
             raise Refused(msg)
         n = (latest(pt) or 0) + 1
         redo = redo_full(pt, n)
-        forced = (full or redo) and n >= 2
-        why = reason if full else "第 %d 轮超时，没有评完" % (n - 1)
+        tier = effective(task_tier, pt)
+        force_full = full and tier not in ("fast", "standard")
+        forced = (force_full or redo) and n >= 2
+        why = reason if force_full else "第 %d 轮超时，没有评完" % (n - 1)
         # The revision is measured on design points only (§11.6): prose has
         # no compiler or tests to settle it, implementation has.
         delta, lines = None, []
@@ -1046,7 +1012,8 @@ def cmd_start(path, args):
         elif docs is not None:
             lines = ["note: 修订量只在 design 评审点计量，--docs 已忽略"]
         mode = round_mode(n, forced)
-        tier = effective(task_tier, pt)
+        if full and mode == "incremental":
+            lines.append("note: %s 档后续只做增量复审，已忽略 --full。" % tier)
         budget = int(o["limit"]) if "limit" in o else budget_of(tier)
         t = now()
         new = append_rows(text, [review_line(point, pt["stage"], pt["kind"], n, t, tier=point_tier(pt),
@@ -1112,8 +1079,7 @@ def cmd_result(path, args):
         n = latest(pt) or 0
         if n < 1:
             die("point %s has not started a round — run `%s start %s` first" % (point, cli(), point))
-        # `result` refills the whole row: a count left out would read as 0 in
-        # the early stop's comparison and in the trend (§11.7-4).
+        # `result` refills the whole row: omitted counts would be lost (§11.7-4).
         given = {"rejected": rj, "induced": part["induced"], "pending": part["pending"]}
         missing = [k for k in ("rejected", "induced", "pending") if given[k] is None]
         if missing and n >= 2 and effective(task_tier, pt) is not None:
@@ -1134,25 +1100,25 @@ def cmd_result(path, args):
     if b == 0 and rj == 0 and (part["pending"] or 0) > 0:
         print("note: 第 %d 轮评审者报告的 blocking 为零，但这个评审点还有 %d 条 blocking 在等用户回答（pending），不能以 passed 关闭。"
               "用户回答后改掉依赖回答的部分，改动进下一轮增量复审：`%s start %s`。" % (n, part["pending"], cli(), point))
-        code, msg = decide(st, task_tier, point)
-        if code != "ok":
-            print("note: 下一轮现在还不能开——" + msg)
     elif b == 0 and rj == 0:
         print("note: 第 %d 轮评审者报告的 blocking 全部为零（被接受 0 条、被拒绝 0 条）——没有未处置的跨 harness 发现和待定用户决定时，"
               "用 `%s close %s --outcome passed --reason …` 关闭这个评审点" % (n, cli(), point))
+        return
     elif b == 0 and rj is None:
         print("note: 没有记录被拒绝的 blocking 条数。评审者报告的 blocking 里有被你拒绝或降级的，用 `--rejected <R>` 重填；"
               "没有就写 `--rejected 0`。不写时这个评审点不能以 passed 关闭。")
+        return
     elif b == 0:
         print("note: 第 %d 轮有 %d 条 blocking 被拒绝或降级，不能以 passed 关闭：下一轮（增量）把这些被拒绝的 blocking 及理由交给评审者复核，"
               "评审者认可拒绝或重新提出（§10.8-1）。开下一轮：`%s start %s`。" % (n, rj, cli(), point))
-        code, msg = decide(st, task_tier, point)
-        if code != "ok":
-            print("note: 下一轮现在还不能开——" + msg)
-    else:
-        code, msg = decide(st, task_tier, point)
-        if code != "ok":
-            print("note: 下一轮现在还不能开——" + msg)
+
+    code, msg = decide(st, task_tier, point)
+    if code != "ok":
+        print("note: 下一轮现在还不能开——" + msg)
+    elif (b or rj) and n % SELF_REVIEW_INTERVAL == 0 and effective(task_tier, st["points"][point]) in ("fast", "standard"):
+        print("note: 评审点 %s 已评审 %d 轮。是否陷入了过度评审？对照 status.md 的「总目标」和验收场景，"
+              "自行判断还有哪些阻断项必须复核。不要为局部设计偏好或范围外的对抗情形续轮。"
+              "需要复审时保持原档，只做增量，不因轮数请示；满足通过条件就关闭。" % (point, n))
 
 
 def cmd_timeout(path, args):
@@ -1249,14 +1215,14 @@ def cmd_close(path, args):
                               "用户的回答不需要改动设计时，用 `result` 重填这一轮的结果，--pending 写 0。"
                               % (point, row["pending"], n, cli(), point))
             if row["blocking"] != 0:
-                raise Refused("评审点 %s 第 %d 轮还有 %d 条 blocking，不能以 passed 关闭。修复后再开一轮；到上限时交用户三选一。"
+                raise Refused("评审点 %s 第 %d 轮还有 %d 条 blocking，不能以 passed 关闭。修复后增量复审。"
                               % (point, n, row["blocking"]))
             if row.get("rejected") is None:
                 raise Refused("评审点 %s 第 %d 轮没有记录被拒绝的 blocking 条数：先 `%s result %s --blocking 0 --rejected <R>`"
                               "（没有被拒绝的就写 0），再 close。" % (point, n, cli(), point))
             if row["rejected"] != 0:
                 raise Refused("评审点 %s 第 %d 轮有 %d 条 blocking 被拒绝或降级，还没有独立方复核，不能以 passed 关闭（§10.8-1）。"
-                              "开下一轮，把被拒绝的 blocking 及理由交给评审者复核；僵持到上限时交用户三选一。"
+                              "开下一轮，把被拒绝的 blocking 及理由交给评审者复核。"
                               % (point, n, row["rejected"]))
         elif by != "user":
             raise Refused("以 %s 关闭评审点 %s 是用户在三选一里做的决定（§4.4、§11.3 第 8 条）。用户明确选择后再运行 "
@@ -1373,7 +1339,7 @@ def match_marker(tasks, point, rnd, mode):
 
 
 def _match(tasks, point, rnd, mode):
-    if not re.fullmatch(POINT_RE, point) or not re.fullmatch(r"[1-9][0-9]{0,3}", rnd) \
+    if not re.fullmatch(POINT_RE, point) or not re.fullmatch(ROUND_RE, rnd) \
             or mode not in ("full", "incremental"):
         return ("标记 `review-point=%s round=%s mode=%s` 格式不对（要求 review-point=<[a-z0-9-]+> round=<正整数> mode=<full|incremental>）"
                 % (point, rnd, mode))
@@ -1391,7 +1357,7 @@ def _match(tasks, point, rnd, mode):
     last = latest(pt) or 0
     if pt["closed"] is None and last == n and n >= 1 and pt["rounds"][n]["blocking"] is not None:
         return ("评审点 %s 第 %d 轮已经记录了结果（result），不能再用这一轮的标记派发评审（§10.8-2）。"
-                "需要再评审就先 `%s start %s` 开新的一轮（它会检查轮次上限），再用它输出的标记派发"
+                "需要再评审就先 `%s start %s` 开新的一轮，再用它输出的标记派发"
                 % (point, n, cli(), point))
     if pt["closed"] is None and last == n and n >= 1 and pt["rounds"][n]["timeout"] is not None:
         return ("评审点 %s 第 %d 轮已记为超时，不能再用这一轮的标记派发评审。用户同意再开一轮后 `%s grant %s --reason …`，"
@@ -1403,15 +1369,14 @@ def _match(tasks, point, rnd, mode):
             point, cli(), point)
     if n > last:
         return ("prompt 写的是评审点 %s 第 %d 轮，但 review-round.sh 记录的最新一轮是第 %d 轮：先运行 `%s start %s`"
-                "（它会检查轮次上限），再用它输出的轮次和模式派发" % (point, n, last, cli(), point))
+                "，再用它输出的轮次和模式派发" % (point, n, last, cli(), point))
     want = round_mode(last, pt["rounds"][last]["forced"])
     if n < last:
         return "prompt 写的是评审点 %s 第 %d 轮，但最新一轮已经是第 %d 轮：把标记改成 `review-point=%s round=%d mode=%s`" % (
             point, n, last, point, last, want)
     if want == "full":
         return "评审点 %s 第 %d 轮记录的是全量评审：标记写 `mode=full`" % (point, n)
-    return ("评审点 %s 第 %d 轮记录的是增量复审：标记写 `mode=incremental`；结构性修复后要全量复审，"
-            "下一轮用 `%s start %s --full --reason <理由>` 开" % (point, n, cli(), point))
+    return "评审点 %s 第 %d 轮记录的是增量复审：标记写 `mode=incremental`" % (point, n)
 
 
 def cmd_gate(paths):

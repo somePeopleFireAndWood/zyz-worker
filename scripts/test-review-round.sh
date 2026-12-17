@@ -3,14 +3,13 @@
 # test-review-round.sh — the execute-task tier mechanics (design §10.3–§10.5,
 # §10.7 items 1, 2, 9, §10.8 items 1, 2, 5, 6, 7, §11.4, §11.7 items 2, 4, 7, §11.8):
 #   * hooks/scripts/review-round.sh (+ review_round.py): open / start / result /
-#     grant / check / close / tier / status, the per-tier caps, the strict-tier
+#     grant / check / close / tier / status, uncapped reviews (§17), the strict-tier
 #     convergence-check gate, mode and cross-harness, forced full rounds,
 #     closing and reopening, per-point tiers, tasks without a Tier
 #     (fail open), validation, atomic writes that never touch other content,
 #     parallel writers sharing expect.sh's lock;
-#   * §11.4 (section L): the standard tier's early stop when round 2 did not
-#     converge, the three-way hand-over to the user (§11.8: `close` takes
-#     no fourth outcome), result --induced / --pending, pending keeping
+#   * §11.4 and §17 (section L): self-check reminders, the three-way
+#     hand-over on escalate, result --induced / --pending, pending keeping
 #     `passed` shut, the
 #     design-document snapshots and the revision size (delta / growing),
 #     rows from before these fields;
@@ -45,8 +44,7 @@
 #    them) are the true counts: the main agent reports them itself. The
 #    script only checks that they are given from round 2 on, that induced <=
 #    blocking + rejected, and that pending is a count. A `--pending 0` while
-#    a blocking still waits on the user does not keep `passed` shut; an
-#    understated round 2 passes the early stop.
+#    a blocking still waits on the user does not keep `passed` shut.
 #  * That the snapshot holds what the reviewer actually read: it copies the
 #    documents named by --docs or the `- 设计文档:` line at `start`; a document
 #    not listed there, or edited after `start`, is not measured.
@@ -59,9 +57,7 @@
 #  * That every mistyped path in the `- 设计文档:` line is reported: a piece
 #    without backticks whose directory does not exist either is taken for
 #    prose and skipped without a note.
-#  * That the user chose a grant after the early stop: as for `residual` /
-#    `split`, `--by user` is the main agent's word.
-#
+# Historical mutation records below predate §17: cap and early-stop checks retired.
 # Mutation record (2026-11-26, each mutant applied to an out-of-tree copy of
 # hooks/ + scripts/ and run against this suite; every one turns a check red):
 #  M1  review_round.py decide(): drop the cap test (`n > cap` -> `False`)
@@ -220,8 +216,6 @@
 #      review-closure.md §7 gives)
 # N10, N22 and N23 guarded the removed outcome and are retired; N9, N11, N12
 # re-run on the new text.
-# Not killable here: "early stop at round >= 3" (every standard cap is 3, so
-# a later round is refused by the cap first — equivalent under the caps).
 # M46–M48 (N11, lanes/ in the unharvested texts of watchdog.sh and
 # stop-gate-main.sh) are caught by scripts/test-session-pointer.sh S8.
 # The cross-review.sh mutants (M17–M19, M27, M28) are recorded in
@@ -297,8 +291,7 @@ no_fourth() {
     done
 }
 # run_rounds <point> <k>: k × (start + result); prints the last start rc. The
-# blocking count goes down to 1 (k, k-1, … 1), so a standard point is not
-# stopped before round 3 for not converging (§11.3-7; section L tests that).
+# blocking count goes down to 1 (k, k-1, … 1).
 run_rounds() {
     local i r=0
     for i in $(seq 1 "$2"); do
@@ -372,53 +365,36 @@ lacks "$out" "--outcome passed --reason" "A8 blocking=0 rejected=2: no close hin
 has "$out" "复核" "A8 ... and says the rejections go to the next round for review"
 
 # ---------------------------------------------------------------------------
-# B — caps per tier, grants, strict convergence checks
+# B — fast skips design; no caps on active stages; strict convergence checks
 # ---------------------------------------------------------------------------
-cap_case() { # <tier> <stage> <cap>
-    local tier="$1" stage="$2" cap="$3" p="p-$2" before after out rc
+mk_status "$T" "- Tier: fast"
+rr open d --stage design >/dev/null
+before="$(sha "$T/status.md")"
+out="$(rr start d 2>&1)"; rc=$?
+rc_is "$rc" 3 "B fast skips design"
+[ "$before" = "$(sha "$T/status.md")" ] && pass "B refusal writes nothing" || fail "B refusal wrote"
+has "$out" "快速档不派设计评审" "B fast design: explains the stage boundary"
+has "$out" "按快速档继续" "B ... no automatic upgrade"
+has "$out" "open d --tier standard --by user" "B ... raising the point needs the user"
+has "$out" "tier standard --by user --reason" "B ... so does raising the task"
+has "$out" "grant d --reason" "B ... user can request a single review"
+rr grant d --reason once >/dev/null; rr grant d --reason again >/dev/null
+[ "$(grep -c 'Review-Grant: point=d; round=1;' "$T/status.md")" -eq 1 ] && pass "B grant idempotent" || fail "B duplicate grant"
+rc_is "$(run_rounds d 1)" 0 "B fast design: granted round allowed"
+rr start d >/dev/null 2>&1; rc_is "$?" 3 "B fast design: grant covers one round only"
+
+for pair in fast:impl fast:aggregate standard:design standard:impl standard:aggregate; do
+    tier=${pair%:*}; stage=${pair#*:}
     mk_status "$T" "- Tier: $tier"
-    rr open "$p" --stage "$stage" >/dev/null
-    if [ "$cap" -gt 0 ]; then
-        rc="$(run_rounds "$p" "$cap")"
-        rc_is "$rc" 0 "B $tier/$stage: rounds 1..$cap allowed"
-    fi
-    before="$(sha "$T/status.md")"
-    out="$(rr start "$p" 2>&1)"; rc=$?
-    rc_is "$rc" 3 "B $tier/$stage: round $((cap+1)) refused (exit 3)"
-    [ "$before" = "$(sha "$T/status.md")" ] && pass "B $tier/$stage: a refusal writes nothing" || fail "B $tier/$stage: refusal wrote"
-    has "$out" "grant $p --reason" "B $tier/$stage: refusal names the grant command"
-    if [ "$cap" -eq 0 ]; then
-        has "$out" "快速档不派设计评审" "B $tier/$stage: cap 0 explains the fast tier has no design review"
-        has "$out" "按快速档继续" "B $tier/$stage: ... and to carry on in the fast tier (§14)"
-        has "$out" "open $p --tier standard --by user" "B $tier/$stage: ... raising the point is the user's: --by user"
-        has "$out" "tier standard --by user --reason" "B $tier/$stage: ... and so is raising the task"
-    else
-        has "$out" "请用户三选一" "B $tier/$stage: refusal hands the user the three options (§11.3-8, §11.8)"
-        has "$out" "或者修复方案已经明确时建议这一项" "B $tier/$stage: ... another round is recommended when the fix is known"
-        has "$out" "  (2) 接受为遗留风险：" "B $tier/$stage: ... the second one is the residual risk"
-        has "$out" "close $p --outcome residual --by user" "B $tier/$stage: ... with its command"
-        has "$out" "  (3) 拆成加固任务：" "B $tier/$stage: ... the third one is the hardening task"
-        no_fourth "$out" "B $tier/$stage: refusal"
-        has "$out" "  r$cap blocking=1 rejected=0 induced=0 pending=0 delta=-" "B $tier/$stage: ... with the trend of the rounds"
-        lacks "$out" "没有收敛" "B $tier/$stage: ... as a cap refusal, not the early stop"
-    fi
-    rr grant "$p" --reason "用户批准再开一轮" >/dev/null
-    out="$(rr start "$p" 2>&1)"; rc=$?
-    rc_is "$rc" 0 "B $tier/$stage: a grant allows round $((cap+1))"
-    rr result "$p" --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
-    rr start "$p" >/dev/null 2>&1; rc=$?
-    rc_is "$rc" 3 "B $tier/$stage: the grant covered one round only"
-    out="$(rr grant "$p" --reason again)"
-    rr grant "$p" --reason again-twice >/dev/null
-    [ "$(grep -c "Review-Grant: point=$p; round=$((cap+2));" "$T/status.md")" -eq 1 ] \
-        && pass "B $tier/$stage: granting the same round twice adds one row" || fail "B $tier/$stage: duplicate grant rows"
-}
-cap_case fast design 0
-cap_case fast impl 2
-cap_case fast aggregate 1
-cap_case standard design 3
-cap_case standard impl 3
-cap_case standard aggregate 3
+    rr open p --stage "$stage" >/dev/null
+    rc_is "$(run_rounds p 6)" 0 "B $pair: six rounds without a grant or check"
+    out="$(rr start p --full --reason '结构改了')"; rc_is "$?" 0 "B $pair: r7 still allowed"
+    has "$out" 'round=7 mode=incremental cross-harness=no' "B $pair: still incremental, no cross-harness"
+    has "$out" '已忽略 --full' "B $pair: explains the mode"
+    if [ "$tier" = fast ]; then limit=60; else limit=180; fi
+    has "$out" "limit=${limit}m deadline=" "B $pair: original time limit"
+    has "$(rr status p)" "tier=$tier round=7" "B $pair: no automatic upgrade"
+done
 
 mk_status "$T" "- Tier: strict"
 rr open design-main --stage design >/dev/null
@@ -505,7 +481,7 @@ has "$(rr status d)" "next=3 mode=incremental cross-harness=no" "C status agrees
 [ "$(startline i)" = "round=2 mode=incremental cross-harness=no" ] && pass "C standard impl r2: incremental, no cross-harness" || fail "C standard impl r2"
 [ "$(startline a 2)" = "round=1 mode=full cross-harness=no" ] && pass "C standard aggregate r1: no cross-harness (§12.12-1)" || fail "C standard aggregate r1"
 [ "$(startline a)" = "round=2 mode=incremental cross-harness=no" ] && pass "C standard aggregate r2: no cross-harness" || fail "C standard aggregate r2"
-[ "$(rr start a --full --reason "结构改了" 2>&1 | head -1)" = "round=3 mode=full cross-harness=no" ] && pass "C standard aggregate forced full round: no cross-harness" || fail "C standard aggregate forced full"
+[ "$(rr start a --full --reason "结构改了" 2>&1 | head -1)" = "round=3 mode=incremental cross-harness=no" ] && pass "C standard aggregate stays incremental" || fail "C standard aggregate mode"
 rr result a --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
 has "$(rr status a)" "next=4 mode=incremental cross-harness=no" "C status agrees for aggregate"
 # ... a single point raised to strict on that standard task
@@ -631,8 +607,8 @@ rr open impl-main --stage impl >/dev/null
 run_rounds impl-main 3 >/dev/null
 out="$(rr status)"
 has "$out" "Tier: standard" "F status shows the tier"
-has "$out" "impl-main stage=impl kind=main tier=standard round=3 blocking=1 rejected=0 behavior=- history=3→2→1 cap=3 closed=no next=4 mode=incremental cross-harness=no gate=needs-grant" "F status line"
-has "$out" "三选一" "F status explains a blocked next round"
+has "$out" "impl-main stage=impl kind=main tier=standard round=3 blocking=1 rejected=0 behavior=- history=3→2→1 cap=none closed=no next=4 mode=incremental cross-harness=no gate=ok" "F status line"
+lacks "$out" "三选一" "F no handover on round count"
 no_fourth "$out" "F status"
 out="$(rr status impl-main)"; rc_is "$?" 0 "F status <point>"
 rr status nope >/dev/null 2>&1; rc_is "$?" 2 "F status <unknown point> -> exit 2"
@@ -770,11 +746,11 @@ has "$out" "已经记录了结果" "H ... and says so"
 has "$out" "start impl-main" "H ... and points at start"
 out="$(l5 zyz-worker:review-agent "增量复审：只核实上一轮的 blocking 是否落地，重点问题就行。 review-point=impl-main round=2 mode=incremental")"
 denied "$out" && pass "H L5: no incremental exemption for a round that has a result" || fail "H L5 resulted round"
-# The over-cap replay from the final review: cap reached, reuse the last marker.
+# Even when round 4 is allowed, round 3’s marker cannot be reused.
 rr result impl-main --blocking 2 --rejected 0 --induced 0 --pending 0 >/dev/null; rr start impl-main >/dev/null; rr result impl-main --blocking 2 --rejected 0 --induced 0 --pending 0 >/dev/null
-rr start impl-main >/dev/null 2>&1; rc_is "$?" 3 "H (B1 replay) round 4 refused at the cap"
+rr start impl-main >/dev/null 2>&1; rc_is "$?" 0 "H round 4 allowed"
 out="$(gate zyz-worker:review-agent "review-point=impl-main round=3 mode=incremental")"
-denied "$out" && pass "H (B1 replay) reusing round 3's marker past the cap -> deny" || fail "H B1 replay allowed" "$out"
+denied "$out" && pass "H (B1 replay) reusing round 3's marker in round 4 -> deny" || fail "H B1 replay allowed" "$out"
 rr result impl-main --blocking 2 --rejected 0 --induced 0 --pending 0 >/dev/null
 mk_status "$T" "- Tier: standard"
 rr open impl-main --stage impl >/dev/null
@@ -782,7 +758,8 @@ rr open design-main --stage design >/dev/null
 rr start impl-main >/dev/null; rr result impl-main --blocking 2 >/dev/null; rr start impl-main >/dev/null
 out="$(gate zyz-worker:review-agent "review-point=impl-main round=2 mode=full")"
 denied "$out" && pass "H mode=full on an incremental round -> deny" || fail "H r2 full"
-has "$out" "start impl-main --full" "H ... and points at start --full for a full re-review"
+has "$out" "mode=incremental" "H ... and points to the recorded incremental mode"
+lacks "$out" "--full" "H ... without suggesting a full round"
 out="$(gate zyz-worker:review-agent "review-point=design-main round=1 mode=full")"
 denied "$out" && pass "H opened but never started -> deny" || fail "H not started"
 has "$out" "start design-main" "H ... and says to start it"
@@ -888,18 +865,11 @@ rr start impl-main >/dev/null; rr result impl-main --blocking 2 >/dev/null
 rr start impl-main --full >/dev/null 2>&1; rc_is "$?" 2 "J --full needs --reason"
 rr start impl-main --reason x >/dev/null 2>&1; rc_is "$?" 2 "J --reason without --full -> exit 2"
 out="$(rr start impl-main --full --reason "结构改了" | head -1)"
-[ "$out" = "round=2 mode=full cross-harness=no" ] && pass "J start --full: round 2 full (standard tier: no cross-harness)" || fail "J start --full" "$out"
-out="$(gate zyz-worker:review-agent "review-point=impl-main round=2 mode=full")"; [ -z "$out" ] && pass "J gate: forced-full round with mode=full -> allow" || fail "J gate forced full" "$out"
+has "$out" "round=2 mode=incremental cross-harness=no" "J standard stays incremental"
 out="$(gate zyz-worker:review-agent "review-point=impl-main round=2 mode=incremental")"
-denied "$out" && pass "J gate: forced-full round marked incremental -> deny" || fail "J gate forced incremental"
-out="$(l5 zyz-worker:review-agent "$CAP review-point=impl-main round=2 mode=incremental")"
-denied "$out" && pass "J L5: no incremental exemption on a forced-full round" || fail "J L5 forced"
+[ -z "$out" ] && pass "J gate accepts incremental" || fail "J incremental gate" "$out"
 rr result impl-main --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
-grep -q '^- Review: point=impl-main; stage=impl; kind=main; round=2; started=[0-9]*; blocking=1; rejected=0; behavior=-; induced=0; pending=0; mode=full; reason=结构改了$' "$T/status.md" \
-    && pass "J forced-full row keeps mode=full through result" || fail "J forced row" "$(grep 'round=2' "$T/status.md")"
-out="$(rr start impl-main | head -1)"; [ "$out" = "round=3 mode=incremental cross-harness=no" ] && pass "J the round after a forced one is incremental again" || fail "J r3" "$out"
-rr result impl-main --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
-rr start impl-main >/dev/null 2>&1; rc_is "$?" 3 "J a forced-full round counts toward the cap"
+rc_is "$(run_rounds impl-main 1)" 0 "J standard round 3"
 # close
 before="$(sha "$T/status.md")"
 out="$(rr close impl-main --outcome passed --reason done)"; rc=$?
@@ -934,15 +904,15 @@ rc_is "$rc" 3 "J close passed with rejected blockings -> exit 3 (§10.8-1)"
 has "$out" "复核" "J ... and says the rejections need an independent re-check"
 rr result other --blocking 0 --rejected 0 >/dev/null
 rr close other --outcome passed --reason "零 blocking" >/dev/null; rc_is "$?" 0 "J close passed after blocking=0 rejected=0"
-rr start other >/dev/null 2>&1; rc_is "$?" 3 "J a closed point under its cap still refuses start"
+rr start other >/dev/null 2>&1; rc_is "$?" 3 "J a closed point still refuses start"
 # reopen: a new set of records, the old ones kept
 rr open impl-main >/dev/null; rc_is "$?" 0 "J reopen a closed point (stage taken from its records)"
 [ "$(grep -c '^- Review: point=impl-main; stage=impl; kind=main; round=0;' "$T/status.md")" -eq 2 ] && pass "J reopen appends a new round=0 row, history kept" || fail "J reopen row"
 out="$(rr start impl-main | head -1)"; [ "$out" = "round=1 mode=full cross-harness=no" ] && pass "J reopened point counts from round 1" || fail "J reopen start" "$out"
 out="$(gate zyz-worker:review-agent "review-point=impl-main round=1 mode=full")"; [ -z "$out" ] && pass "J gate follows the newest set of records" || fail "J gate reopen" "$out"
 rr result impl-main --blocking 3 >/dev/null
-rc="$(run_rounds impl-main 2)"; rc_is "$rc" 0 "J reopened point gets its own cap (rounds 2..3)"
-rr start impl-main >/dev/null 2>&1; rc_is "$?" 3 "J ... and is capped again at 3"
+rc="$(run_rounds impl-main 2)"; rc_is "$rc" 0 "J reopened point keeps counting (rounds 2..3)"
+rr start impl-main >/dev/null 2>&1; rc_is "$?" 0 "J ... and continues beyond 3"
 # per-point tiers
 mk_status "$T" "- Tier: standard"
 before="$(sha "$T/status.md")"
@@ -957,9 +927,9 @@ rr open design-replay --stage design --kind aux --tier strict --by user >/dev/nu
 grep -q '^- Review: point=design-replay; stage=design; kind=aux; tier=strict; round=0;' "$T/status.md" && pass "J tier= field on the point's row" || fail "J tier field"
 rc="$(run_rounds design-replay 3)"; out="$(rr start design-replay 2>&1)"; rc="$rc$?"
 rc_is "$rc" 03 "J strict point: round 4 needs a convergence check"
-has "$out" "check design-replay --outcome" "J ... a check, not the standard cap's grant"
+has "$out" "check design-replay --outcome" "J ... a check, not a grant"
 rr check design-replay --outcome continue --reason "仍在收敛" >/dev/null
-rr start design-replay >/dev/null 2>&1; rc_is "$?" 0 "J strict point: past the standard design cap of 3"
+rr start design-replay >/dev/null 2>&1; rc_is "$?" 0 "J strict point: round 4 starts after check"
 grep -q '^- Review: point=design-replay; .*tier=strict; round=4;' "$T/status.md" && pass "J start keeps the point tier on new rows" || fail "J tier kept"
 out="$(GATE_TIER=strict gate zyz-worker:review-agent "review-point=design-replay round=4 mode=incremental")"
 [ -z "$out" ] && pass "J gate: dispatch Tier = the point's effective tier (strict) -> allow" || fail "J gate point tier" "$out"
@@ -972,7 +942,7 @@ rr result design-replay --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/
 has "$(rr status design-replay)" "tier=strict" "J status shows the point's effective tier"
 rr open d2 --stage design --tier fast >/dev/null 2>&1; rc_is "$?" 2 "J --tier below the task tier -> exit 2"
 rr open i2 --stage impl >/dev/null; run_rounds i2 3 >/dev/null
-rr start i2 >/dev/null 2>&1; rc_is "$?" 3 "J standard point capped at 3"
+has "$(rr status i2)" "gate=ok" "J standard point may continue at 3"
 before="$(sha "$T/status.md")"
 out="$(rr open i2 --tier strict)"; rc=$?
 rc_is "$rc" 3 "J raising an open point's tier without --by user -> exit 3 (§14)"
@@ -1022,7 +992,7 @@ mk_status "$T" ""
 rr open dz --stage design --tier strict >/dev/null 2>&1; rc_is "$?" 2 "J --tier on a task without a Tier -> exit 2"
 
 # ---------------------------------------------------------------------------
-# L — §11.4: convergence — the early stop, induced / pending, the three
+# L — §11.4, §17: reminders, induced / pending, the three
 #     choices and no fourth outcome (§11.8),
 #     the revision size of design rounds (snapshots and delta)
 # ---------------------------------------------------------------------------
@@ -1037,18 +1007,40 @@ two_rounds() {
     rr start "$p" >/dev/null 2>&1
     if [ "$j2" = - ]; then rr result "$p" --blocking "$b2" --rejected 0 --induced 0 --pending 0 >/dev/null; else rr result "$p" --blocking "$b2" --rejected "$j2" --induced 0 --pending 0 >/dev/null; fi
 }
-# L1 — the early stop: standard tier, round 3, round 2 no smaller than round 1.
-two_rounds "- Tier: standard" dm design 5 0 4 0
-rr start dm >/dev/null 2>&1; rc_is "$?" 0 "L1 standard design: round 2 smaller than round 1 -> round 3 starts"
-rr result dm --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
-rr start dm >/dev/null 2>&1; rc_is "$?" 3 "L1 standard design: round 4 refused (cap 3, §11.3-6)"
-two_rounds "- Tier: standard" dm design 5 0 5 0
-before="$(sha "$T/status.md")"
-out="$(rr start dm 2>&1)"; rc=$?
-rc_is "$rc" 3 "L1 standard design: round 2 equal to round 1 -> round 3 refused (exit 3)"
-[ "$before" = "$(sha "$T/status.md")" ] && pass "L1 ... the refusal writes nothing" || fail "L1 early stop wrote"
-has "$out" "第 2 轮没有收敛" "L1 ... says round 2 did not converge"
-has "$out" "第 1 轮 5 条、第 2 轮 5 条" "L1 ... with the two totals"
+# L1 — flat or rising findings: never ask for a grant. Remind at result,
+# before a new round is opened, on the point's own cadence and tier.
+for tier in fast standard; do
+    two_rounds "- Tier: $tier" im impl 1 0 1 1
+    has "$(rr status im)" "gate=ok" "L1 $tier: rising reported count does not stop round 3"
+    for n in 3 4 5 6 7; do
+        has "$(rr start im)" "round=$n mode=incremental cross-harness=no" "L1 $tier r$n mode"
+        b=1; r=0
+        if [ "$n" = 6 ]; then b=0; r=1; fi
+        out="$(rr result im --blocking "$b" --rejected "$r" --induced 0 --pending 0)"
+        lacks "$out" "三选一" "L1 $tier r$n no user handover"
+        if [ "$n" = 3 ] || [ "$n" = 6 ]; then
+            has "$out" "评审点 im 已评审 $n 轮" "L1 $tier r$n names point and round"
+            has "$out" "过度评审" "L1 $tier r$n self-check"
+            has "$out" "总目标" "L1 $tier r$n stays on goal"
+            rr close im --outcome passed --reason x >/dev/null; rc_is "$?" 3 "L1 $tier reminder does not waive blockers"
+        else
+            lacks "$out" "过度评审" "L1 $tier r$n no reminder between milestones"
+        fi
+    done
+    lacks "$(cat "$T/status.md")" 'Review-Check:' "L1 $tier self-check is not a strict check"
+done
+two_rounds "- Tier: fast" dz design 5 0 5 0 --tier standard --by user
+has "$(rr start dz)" 'round=3 mode=incremental cross-harness=no' 'L1 standard point on fast task: no early stop'
+has "$(rr result dz --blocking 1 --rejected 0 --induced 0 --pending 0)" '过度评审' 'L1 effective standard tier reminds'
+two_rounds "- Tier: standard" ds design 5 0 5 0 --tier strict --by user
+rr start ds >/dev/null
+out="$(rr result ds --blocking 1 --rejected 0 --induced 0 --pending 0)"
+lacks "$out" '过度评审' 'L1 strict override has no advisory reminder'
+has "$out" 'check ds --outcome' 'L1 strict override still requires a check'
+# An explicit escalate still carries the full diagnosis and three choices.
+two_rounds "- Tier: strict" dm design 5 0 5 0
+rr check dm --outcome escalate --reason '交用户' >/dev/null
+out="$(rr start dm 2>&1)"; rc_is "$?" 3 'L1 escalate still stops'
 has "$out" "  r1 blocking=5 rejected=0 induced=- pending=- delta=-" "L1 ... the trend: round 1"
 has "$out" "  r2 blocking=5 rejected=0 induced=0 pending=0 delta=-" "L1 ... the trend: round 2"
 has "$out" "请用户三选一" "L1 ... hands the user the three options"
@@ -1071,66 +1063,6 @@ printf '%s\n' "$diag" | sed -n 1p | grep -qx -- '诊断：(a) .*；(b) .*；(c) 
 [ "$(printf '%s\n' "$diag" | sed -n 2p)" = "清单：剩余的 blocking 逐条列出，含被拒绝而评审者仍坚持的。" ] \
     && pass "L1 ... followed by the list of what is left, rejected-but-upheld ones included" || fail "L1 list line" "$diag"
 lacks "$out" "可达性" "L1 ... no per-finding reachability and impact write-up (§12.11-5)"
-no_fourth "$out" "L1 early-stop refusal"
-has "$(rr status dm)" "gate=not-converging" "L1 status shows gate=not-converging"
-rr grant dm --reason "用户：再开一轮" >/dev/null
-rr start dm >/dev/null 2>&1; rc_is "$?" 0 "L1 the user's grant releases round 3"
-rr result dm --blocking 1 --rejected 0 --induced 0 --pending 0 >/dev/null
-out="$(rr start dm 2>&1)"; rc=$?
-rc_is "$rc" 3 "L1 that grant covered round 3 only: round 4 is at the cap"
-has "$out" "已用满上限 3 轮" "L1 ... and the refusal is the cap's"
-two_rounds "- Tier: standard" dm design 5 0 6 0
-rr start dm >/dev/null 2>&1; rc_is "$?" 3 "L1 standard design: round 2 larger than round 1 -> refused"
-# blocking + rejected is what counts (§11.3-7).
-two_rounds "- Tier: standard" dm design 5 0 3 2
-rr start dm >/dev/null 2>&1; rc_is "$?" 3 "L1 accepted 3 + rejected 2 against 5: not smaller -> refused"
-two_rounds "- Tier: standard" dm design 3 2 4 0
-rr start dm >/dev/null 2>&1; rc_is "$?" 0 "L1 4 against accepted 3 + rejected 2: smaller -> starts"
-two_rounds "- Tier: standard" dm design 0 0 0 0
-rr start dm >/dev/null 2>&1; rc_is "$?" 0 "L1 a round 2 that reported nothing has converged (0 against 0 is not a stall)"
-two_rounds "- Tier: standard" dm design 0 0 1 0
-rr start dm >/dev/null 2>&1; rc_is "$?" 3 "L1 ... 1 against 0 is"
-two_rounds "- Tier: standard" dm design 2 - 1 1
-rr start dm >/dev/null 2>&1; rc_is "$?" 3 "L1 a round 1 without --rejected counts its accepted ones only"
-out="$(rr result dm --blocking 1 --rejected 1 --induced 0 --pending 0)"
-has "$out" "下一轮现在还不能开" "L1 result itself says the next round is held"
-has "$out" "第 2 轮没有收敛" "L1 ... and why"
-has "$out" "请用户三选一" "L1 ... with the three options"
-has "$out" "close dm --outcome split --by user" "L1 ... and their commands"
-no_fourth "$out" "L1 result's note"
-# Other stages, other tiers.
-two_rounds "- Tier: standard" im impl 2 0 2 0
-out="$(rr start im 2>&1)"; rc=$?
-rc_is "$rc" 3 "L1 standard impl: the same early stop"
-has "$out" "第 2 轮没有收敛" "L1 ... same message"
-two_rounds "- Tier: standard" im impl 2 0 1 0
-rr start im >/dev/null 2>&1; rc_is "$?" 0 "L1 standard impl: converging -> round 3 starts"
-two_rounds "- Tier: standard" ag aggregate 2 0 2 0
-rr start ag >/dev/null 2>&1; rc_is "$?" 3 "L1 standard aggregate: the same early stop"
-two_rounds "- Tier: strict" dm design 5 0 5 0
-rr start dm >/dev/null 2>&1; rc_is "$?" 0 "L1 strict: no early stop"
-two_rounds "- Tier: fast" im impl 2 0 2 0
-out="$(rr start im 2>&1)"; rc=$?
-rc_is "$rc" 3 "L1 fast impl: round 3 is over the cap of 2"
-has "$out" "已用满上限 2 轮" "L1 ... refused as the cap"
-lacks "$out" "没有收敛" "L1 ... not as the early stop"
-two_rounds "" dm design 5 0 5 0
-rr start dm >/dev/null 2>&1; rc_is "$?" 0 "L1 a task without a Tier: no early stop"
-two_rounds "- Tier: fast" dz design 5 0 5 0 --tier standard --by user
-rr start dz >/dev/null 2>&1; rc_is "$?" 3 "L1 a standard point on a fast task: early stop by the point's tier"
-two_rounds "- Tier: standard" ds design 5 0 5 0 --tier strict --by user
-rr start ds >/dev/null 2>&1; rc_is "$?" 0 "L1 a strict point on a standard task: no early stop"
-# The escalate refusal carries the same trend and choices (§11.3-8).
-mk_status "$T" "- Tier: strict"
-rr open esc --stage design >/dev/null; run_rounds esc 2 >/dev/null
-rr check esc --outcome escalate --reason "交用户" >/dev/null
-out="$(rr start esc 2>&1)"
-has "$out" "  r2 blocking=1 rejected=0 induced=0 pending=0 delta=-" "L1 escalate refusal carries the trend"
-has "$out" "请用户三选一" "L1 ... and the three options"
-has "$out" "或者修复方案已经明确时建议这一项" "L1 ... another round is recommended when the fix is known"
-has "$out" "grant esc --reason" "L1 ... grant among them"
-has "$out" "close esc --outcome residual --by user" "L1 ... residual"
-has "$out" "close esc --outcome split --by user" "L1 ... split"
 no_fourth "$out" "L1 escalate refusal"
 
 # L2 — result --rejected / --induced / --pending: all three from round 2 on
@@ -1170,23 +1102,20 @@ grep -q '^- Review: point=dm; stage=design; kind=main; round=2; started=[0-9]*; 
     && pass "L2 induced= and pending= written after behavior= (§11.4)" || fail "L2 row format" "$(grep 'point=dm.*round=2' "$T/status.md")"
 rr result dm --blocking 2 --rejected 1 --induced 1 --pending 0 >/dev/null
 grep -q 'round=2; started=[0-9]*; blocking=2; rejected=1; behavior=-; induced=1; pending=0$' "$T/status.md" && pass "L2 a corrected result refills the whole row" || fail "L2 correction"
-# N1 (§11.7-4), the review's sequence: round 2 did not converge; a refill that
-# leaves --rejected out must not read as rejected=0 and open round 3.
+# N1 (§11.7-4): a refill must not accidentally erase rejected findings.
 mk_status "$T" "- Tier: standard"
 rr open p --stage design >/dev/null
 rr start p >/dev/null 2>&1; rr result p --blocking 5 --rejected 0 >/dev/null
 rr start p >/dev/null 2>&1
-has "$(rr result p --blocking 6 --rejected 2 --induced 3 --pending 1)" "第 2 轮没有收敛" "L2 (N1) round 2: 6 + 2 against 5 does not converge"
+has "$(rr result p --blocking 6 --rejected 2 --induced 3 --pending 1)" "blocking=6; rejected=2" "L2 (N1) round 2 records both counts"
 before="$(sha "$T/status.md")"
 out="$(rr result p --blocking 4 --induced 0 --pending 0 2>&1)"; rc=$?
 rc_is "$rc" 2 "L2 (N1) refilling round 2 without --rejected -> exit 2"
 has "$out" "needs --rejected. " "L2 (N1) ... the message names --rejected"
 [ "$before" = "$(sha "$T/status.md")" ] && pass "L2 (N1) ... the recorded round 2 is untouched" || fail "L2 (N1) refill wrote"
-rr start p >/dev/null 2>&1; rc_is "$?" 3 "L2 (N1) ... and round 3 stays refused"
+has "$(rr status p)" 'blocking=6 rejected=2' 'L2 invalid refill preserves both counts'
 rr result p --blocking 4 --rejected 2 --induced 0 --pending 0 >/dev/null
-rr start p >/dev/null 2>&1; rc_is "$?" 3 "L2 (N1) refilled with its rejected ones: 4 + 2 against 5 still does not converge"
-rr result p --blocking 4 --rejected 0 --induced 0 --pending 0 >/dev/null
-rr start p >/dev/null 2>&1; rc_is "$?" 0 "L2 (N1) an explicit --rejected 0: 4 against 5 converges"
+rr start p >/dev/null 2>&1; rc_is "$?" 0 "L2 more blockings than r1: round 3 starts"
 mk_status "$T" ""
 rr open dm --stage design >/dev/null; rr start dm >/dev/null 2>&1; rr result dm --blocking 2 >/dev/null; rr start dm >/dev/null 2>&1
 rr result dm --blocking 2 >/dev/null; rc_is "$?" 0 "L2 a task without a Tier: round 2 needs none of the three"
@@ -1217,9 +1146,11 @@ rc_is "$rc" 3 "L3 close passed with blocking=0 rejected=0 pending=2 -> exit 3"
 has "$out" "还有 2 条 blocking 在等用户回答" "L3 ... because blockings wait on the user"
 [ "$before" = "$(sha "$T/status.md")" ] && pass "L3 ... writes nothing" || fail "L3 refused passed wrote"
 rr start dm >/dev/null 2>&1; rc_is "$?" 0 "L3 start is not held by pending at round 3 either (0 reported: converged)"
-rr result dm --blocking 0 --rejected 0 --induced 0 --pending 1 >/dev/null
+out="$(rr result dm --blocking 0 --rejected 0 --induced 0 --pending 1)"
+lacks "$out" "过度评审" "L3 pending alone: no reminder"
 rr close dm --outcome passed --reason x >/dev/null; rc_is "$?" 3 "L3 pending=1 still keeps passed shut"
 out="$(rr result dm --blocking 0 --rejected 0 --induced 0 --pending 0)"
+lacks "$out" "过度评审" "L3 clean result: no reminder"
 has "$out" "close dm --outcome passed" "L3 pending=0: result points at close --outcome passed"
 rr close dm --outcome passed --reason "用户已回答，改动已复审" >/dev/null; rc_is "$?" 0 "L3 pending=0 -> passed"
 mk_status "$T" "- Tier: standard"
@@ -1348,7 +1279,8 @@ has "$out" "  r1 blocking=6 rejected=0 induced=- pending=- delta=-
 [ "$(printf '%s\n' "$out" | tail -1)" = "unclosed: dm" ] && pass "L4 status still ends with the unclosed line" || fail "L4 status last line" "$out"
 has "$(rr status dm)" "  r4 blocking=2 rejected=0 induced=2 pending=1 delta=+9/-0" "L4 status <point> lists the rounds too"
 # The refusal's trend is not repeated under status (the rounds are listed once).
-two_rounds "- Tier: standard" dm design 5 0 5 0
+two_rounds "- Tier: strict" dm design 5 0 5 0
+rr check dm --outcome escalate --reason "交用户" >/dev/null
 out="$(rr status)"
 [ "$(printf '%s\n' "$out" | grep -c 'r2 blocking=5 ')" -eq 1 ] && pass "L4 status: a held point lists its rounds once" || fail "L4 status repeats the trend" "$out"
 lacks "$out" "各轮走势" "L4 status: ... without the refusal's own trend block"
@@ -1492,7 +1424,7 @@ s = s.replace("（每个评审点的轮次由 review-round.sh 写入。）\n",
 io.open(p, "w", encoding="utf-8").write(s)
 PY
 out="$(rr status)"
-has "$out" "old stage=design kind=main tier=standard round=2 blocking=3 rejected=- behavior=- history=5→3 cap=3" "L5 rows without the new fields parse"
+has "$out" "old stage=design kind=main tier=standard round=2 blocking=3 rejected=- behavior=- history=5→3 cap=none" "L5 rows without the new fields parse"
 has "$out" "  r1 blocking=5 rejected=1 induced=- pending=- delta=-
   r2 blocking=3 rejected=- induced=- pending=- delta=-" "L5 ... their missing fields read as -"
 has "$out" "induced=x  <- induced must be a count or -" "L5 a bad induced value is reported"
@@ -1772,17 +1704,14 @@ assert not any(h.get("async") for h in g["hooks"])
 PY
 for f in "$RR" "$GATE"; do [ -x "$f" ] && pass "K executable: ${f#"$ROOT"/}" || fail "K executable: ${f#"$ROOT"/}"; bash -n "$f" && pass "K syntax: ${f#"$ROOT"/}" || fail "K syntax"; done
 for w in review-round.sh review-gate.sh ZYZ_REVIEW_GATE_DISABLE "mode=incremental" "Review-Grant" \
-         "--induced" "--pending" "not-converging" "reviews/snap" "--docs" "growing=yes|no" "三选一" \
+         "--induced" "--pending" "cap=none" "reviews/snap" "--docs" "growing=yes|no" "三选一" \
          "只比较两轮都采集到的文档" "sources.json" '`--rejected`、`--induced`、`--pending` 三个都必填' "嵌套列表" \
-         '`blocking + rejected` 不为零、且不少于第 1 轮' "第 2 轮 ≥ max(第 1 轮, 1)" \
          '生效档位是 `fast` 或 `standard` 时一律 `no`'; do
     grep -q -- "$w" "$ROOT/hooks/README.md" && pass "K hooks/README.md documents $w" || fail "K README lacks $w"
 done
 
-# The early stop is never described without its zero exception (§11.7-3).
 for f in hooks/README.md docs/design/watchdog-design.md; do
-    grep -q -- '`blocking + rejected` 不为零、且不少于第 1 轮' "$ROOT/$f" && pass "K $f states the early stop with the zero exception" || fail "K $f early-stop wording"
-    grep -q -- '`blocking + rejected` 不少于第 1 轮' "$ROOT/$f" && fail "K $f still has the early stop without the zero exception" || pass "K $f has no early-stop wording without the zero exception"
+    grep -q -- '不设轮次上限' "$ROOT/$f" && pass "K $f describes uncapped reviews" || fail "K $f round policy"
 done
 # The script and the prompt name the same cases for recommending another round.
 RCM="$ROOT/skills/execute-task/references/review-closure.md"
@@ -1800,7 +1729,7 @@ for f in hooks/README.md docs/design/watchdog-design.md hooks/scripts/review-rou
 done
 grep -q 'outcome=<passed|residual|split>' "$ROOT/hooks/README.md" && pass "K hooks/README.md gives the three Review-Close outcomes" || fail "K README Review-Close outcomes"
 bash "$RR" 2>&1 | grep -q 'fast and standard are always no' && pass "K review-round.sh usage says cross-harness is strict-only" || fail "K usage cross-harness wording"
-bash "$RR" 2>&1 | grep -q 'round 2 >= max(round 1,' && pass "K review-round.sh usage states the early stop with the zero exception" || fail "K usage early-stop wording"
+bash "$RR" 2>&1 | grep -q 'No round cap' && pass "K usage: no round cap" || fail "K usage round policy"
 
 # ===========================================================================
 echo "--- M: a round's time limit, and a round that ran out of it (§13.4) ---"
@@ -1903,9 +1832,16 @@ rr start a >/dev/null; rr timeout a >/dev/null
 rr grant a --reason "用户：再评一轮" >/dev/null
 has "$(rr start a)" "round=3 mode=incremental" "M5 the round after a timed-out incremental round is incremental"
 # ... and after a timed-out forced-full round, full.
-mk_status "$T" "- Tier: standard"; rr open a --stage impl >/dev/null
+mk_status "$T" "- Tier: strict"; rr open a --stage impl >/dev/null
 rr start a >/dev/null; rr result a --blocking 2 --rejected 0 >/dev/null
-rr start a --full --reason "结构改了" >/dev/null; rr timeout a >/dev/null
+rr start a --full --reason "结构改了" >/dev/null
+out="$(GATE_TIER=strict gate zyz-worker:review-agent "review-point=a round=2 mode=full")"
+[ -z "$out" ] && pass "M5 strict gate accepts forced full" || fail "M5 forced full" "$out"
+out="$(GATE_TIER=strict gate zyz-worker:review-agent "review-point=a round=2 mode=incremental")"
+denied "$out" && pass "M5 forced full rejects incremental marker" || fail "M5 incremental on forced full"
+out="$(l5 zyz-worker:review-agent "$CAP review-point=a round=2 mode=incremental")"
+denied "$out" && pass "M5 L5 no incremental exemption for forced full" || fail "M5 L5 forced"
+rr timeout a >/dev/null
 rr grant a --reason "用户：再评一轮" >/dev/null
 has "$(rr start a)" "round=3 mode=full" "M5 the round after a timed-out forced-full round is full"
 mk_status "$T" "- Tier: fast"; rr open a --stage impl >/dev/null; rr start a >/dev/null; rr timeout a >/dev/null

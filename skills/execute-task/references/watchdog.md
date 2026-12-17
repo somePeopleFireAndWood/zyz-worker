@@ -58,7 +58,7 @@ watchdog 不去猜任务为什么安静。除上面的不变量之外，什么�
 | 一个后台任务（含后台 subagent）会推进任务，但要跑很久 | `set lane-a wait --at +90m --ref <后台任务 id 或 agentId> --reason 全量用例` |
 | 等外部的东西（批跑、部署、别人的回复） | `set batch wait --at 2026-11-19T09:00 --reason 等 T+1 批跑完成` |
 | observing 阶段到点去看 | `set recon wait --at +1d --reason 核对 dws 与源表行数和金额` |
-| 用自然语言向用户提问后停下（含设计批准闸门、轮次上限交用户） | `set q user --reason 等用户裁决接口方案`（在提问的同一条回复里、结束这一轮之前声明；它会给用户发 IM，`--reason` 就是 IM 内容；用户下次发言后自动失效；只压"无执行者"和"会话静默"，继续干活时状态文件仍要保持新鲜。提问一律用自然语言，不使用 AskUserQuestion 工具） |
+| 用自然语言向用户提问后停下（含设计批准闸门、评审超时交用户） | `set q user --reason 等用户裁决接口方案`（在提问的同一条回复里、结束这一轮之前声明；它会给用户发 IM，`--reason` 就是 IM 内容；用户下次发言后自动失效；只压"无执行者"和"会话静默"，继续干活时状态文件仍要保持新鲜。提问一律用自然语言，不使用 AskUserQuestion 工具） |
 | 有问题要问用户，但同时还有可以独立推进的活 | `set q user --watch --reason 命名用 A 还是 B`——用户照样收到 IM，但什么都不压，watchdog 照常盯着你在推进的那部分 |
 | 编排模式下等 `answer.md` 异步回复 | 不用 `user`（用户回复不经过对话，声明不会失效）：后台运行 `until [ -f <answer-file> ]; do sleep 30; done`，它就是执行者，回答一到就唤醒你 |
 | 常驻后台任务（开发服务器、`tail -f` Monitor、无关的 cron） | `set srv resident --ref <id> --reason e2e 用的 dev server` |

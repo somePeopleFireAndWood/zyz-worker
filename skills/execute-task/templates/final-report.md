@@ -34,7 +34,7 @@
 
 ## 评审结果
 
-- 评审点: （`review-round.sh status` 的摘要：每个评审点的轮次和每轮 blocking 数；到上限或提前停时用户的选择）
+- 评审点: （`review-round.sh status` 的摘要：每个评审点的轮次和每轮 blocking 数；超时或 `escalate` 时用户的选择）
 - 汇总结论:
 - 各 lane 结论:
 - 跨 harness 交叉评审: （参与的 harness，或 `none: <reason>`；每个评审点接受 / 拒绝的发现数）

@@ -2,11 +2,9 @@
 #
 # review-round.sh — the main agent's review-round ledger (design §10.4, §11.4).
 #
-# How many rounds a review point may run, and when a strict-tier point owes a
-# convergence check, used to live only in prompts and was mostly not done
-# (one design ran 14 rounds until the user stopped it). This script records
-# every round and refuses the ones the tier does not allow; review-gate.sh
-# then refuses a review-agent dispatch that no recorded round backs. Run by
+# Records each round and enforces the review prerequisites, including strict
+# convergence checks. Fast and standard get a non-blocking reminder instead
+# of a round cap. review-gate.sh verifies each review-agent dispatch. Run by
 # the MAIN agent in its own Bash (never by a subagent). Writes only the
 # `## 评审收口` rows and the `- Tier:` line of <task-dir>/status.md (plus
 # <task-dir>/log/tier.md), atomically, after validating every input, and the
@@ -25,17 +23,11 @@
 #             (cross-harness is yes only when the point's effective tier is
 #             strict, or the task has no Tier: design rounds, full impl
 #             rounds, aggregate round 1; fast and standard are always no);
-#             --full forces a full re-review (after a structural fix; counts
-#             as a round like any other). Exit 3 with the next step when the
-#             round is not allowed: cap reached without a grant, a standard
-#             point whose round 2 reported some blockings (accepted +
-#             rejected) and no fewer than round 1 — round 2 >= max(round 1,
-#             1) — and has no grant for round 3, or an escalate check not
-#             yet granted -> hand the point to the user
-#             with the trend of the rounds and three choices (grant / close
-#             residual / close split); strict tier without a convergence
-#             check after round n-1 -> run `check`; last round has no result;
-#             point closed.
+#             --full requests a full re-review after a structural fix on
+#             strict or legacy tasks. Fast and standard stay incremental.
+#             Exit 3 with the next step for a closed point, missing result,
+#             timeout, fast design review without permission, an unresolved
+#             escalate check, or a missing strict-tier convergence check.
 #             A design point also measures the revision it reviews: the
 #             documents (--docs, else the `- 设计文档:` line of status.md and
 #             the nested list under it) are copied to
@@ -93,16 +85,10 @@
 #   --task <task-dir> picks the task; default is this session's primary task
 #   (the first line of its task pointer, as for expect.sh).
 #
-# Caps (total rounds per point, first included):
-#             design  impl  aggregate
-#   fast        0      2       1
-#   standard    3      3       3     (round 3 needs round 2 < round 1 — or a
-#                                     round 2 that reported nothing — or a grant;
-#                                     counted as blocking + rejected)
-#   strict      -      -       -     (round n = 4, 7, 10, ... needs a Review-Check
-#                                     made at round n-1)
-# A task without a valid `- Tier:` line (from before the tiers) is recorded
-# without a cap.
+# No round cap. Fast skips design review. On fast and standard, result
+# reminds the main agent every 3 rounds with blocking or rejected findings
+# to check the goal before continuing. Strict requires a Review-Check after
+# round n-1 before starting round n = 4, 7, 10, ... .
 #
 # Exit: 0 ok; 2 invalid input; 3 refused by the round rules (stdout says what
 # to do next).

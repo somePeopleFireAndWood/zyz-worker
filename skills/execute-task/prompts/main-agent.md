@@ -68,9 +68,9 @@ lane 交付后：
 
    第一行取自 `start` 的输出；`Tier:` 取这个评审点的生效档位（`review-round.sh status <point>` 显示）。另外给出：
    - 报告路径 `<task-dir>/reviews/<point>-r<n>.md`，和报告模板 `templates/review-report.md` 的绝对路径；
-   - 设计文档（或变更说明）的路径，并指明 `## 场景` 在哪里；
+   - `status.md` 的总目标、设计文档（或变更说明）路径和验收场景；
    - 被评审的文件或 diff 基线；`decisions.md`、`impl-notes.md`、`residual-risks.md`（存在时）的路径；
-   - 已知、不用再报的：用户已经接受的限制、正在等用户决定的点、此前被拒绝的发现及理由；
+   - 已知、不用再报的：用户已接受的限制、待用户决定的点、已复核的拒绝及理由；
    - 分给它的资源租约；`start` 输出的 `deadline=`（有的话）；
    - `mode=incremental` 时：上一轮被接受的 `blocking` 清单、修复的 diff（设计评审用 `start` 输出的 `diff=` 那份）、被拒绝的 `blocking` 及理由。
 3. **跨 harness**：`start` 输出 `cross-harness=yes` 时，同一批在后台运行 `<plugin-root>/scripts/cross-review.sh run --task-dir <task-dir> --kind <design|implementation|aggregate> --brief <简报文件> --label <label> --point <id> --round <n> --mode <m>`，简报内容与上面的派发相同（`references/cross-harness.md`）。
@@ -78,9 +78,9 @@ lane 交付后：
    - `blocking`：在范围内，报告写出了走到它的那条正常流程和出错的那一步（或它违背的设计条款），并且与产物相符，就接受；否则拒绝或降级，写明理由。
    - 被接受的 `blocking`：设计评审的由你改设计（§6），实现评审的用 SendMessage 派回原 lane；lane 附证据不同意时，你核对后定。
    - 非阻断发现按 §5 处理，要用户定的当轮就问（§6）。未关闭的发现记进 `status.md` 的 `## 发现台账`。
-5. **记结果**：`review-round.sh result <point> --blocking <N> --rejected <R> --induced <I> --pending <P> [--behavior <M>]`（各参数见 §2）。满足 §4 的条件时 `review-round.sh close <point> --outcome passed --reason <一句话>`；否则修完后回到第 1 步。
+5. **记结果**：`review-round.sh result <point> --blocking <N> --rejected <R> --induced <I> --pending <P> [--behavior <M>]`（§2）。对照总目标裁决，提醒只作自检（§7）。满足 §4 就 `review-round.sh close <point> --outcome passed --reason <一句话>`；否则按 §6 修复或复核，原档增量续审。
 6. **时限到点**：照 watchdog 的通知做（§7）。
-7. **`start` 以 exit 3 拒绝或 `timeout` 之后**照它的输出做：到上限、第 2 轮不收敛、超时时按 §7 用一条消息交给用户，`expect.sh set <key> user`，用户的选择记进 `decisions.md`，再运行对应的 `grant` 或 `close … --by user`；严格档缺收口检查时按 §8 运行 `check`。
+7. **`start` 拒绝时**照输出做。严格档缺检查就 `check`（§8）；超时或 `escalate` 才按 §7 提问并声明 `user`，选择记进 `decisions.md`，再 `grant` 或 `close … --by user`。
 8. **评审点关闭后**（不论哪种 outcome）把 lane 的 `Reviewed:` 写成 true，这个分支该开 PR 的就开（`references/version-control.md`）。
 
 ## 交付
